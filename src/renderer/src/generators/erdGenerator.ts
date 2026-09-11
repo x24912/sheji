@@ -120,6 +120,50 @@ export function generateErd(input: ErdInput): Diagram {
   const df = densityFactor(settings.density)
   const mainGap = (lr ? settings.colGap : settings.rowGap) * df
   const subGap = (lr ? settings.rowGap : settings.colGap) * df
+
+  // ---- 层内排序：交叉削减（Sugiyama 的重心启发式）----
+  // 旧实现按建表顺序把表塞进各层，goods→order_items 这类跨层边会横穿
+  // 途中无关的表。这里按"相邻层邻居的平均次序"反复重排，把交叉降到很低。
+  const layerIndexOf = new Map<string, number>()
+  layers.forEach((layer, li) => layer.forEach((name) => layerIndexOf.set(name, li)))
+
+  /** 该节点在参考层里所有邻居的平均次序（没有邻居时返回 NaN，保持原位） */
+  const barycenter = (name: string, refLayer: number): number => {
+    let sum = 0
+    let count = 0
+    for (const nb of adj.get(name) ?? []) {
+      if (layerIndexOf.get(nb) !== refLayer) continue
+      sum += layers[refLayer].indexOf(nb)
+      count++
+    }
+    return count === 0 ? Number.NaN : sum / count
+  }
+
+  for (let pass = 0; pass < 4; pass++) {
+    const down = pass % 2 === 0
+    const seq = down
+      ? layers.map((_, i) => i).slice(1)
+      : layers
+          .map((_, i) => i)
+          .slice(0, -1)
+          .reverse()
+    for (const li of seq) {
+      const ref = down ? li - 1 : li + 1
+      const prevIndex = new Map(layers[li].map((name, i) => [name, i]))
+      const scored = layers[li].map((name, i) => ({
+        name,
+        i,
+        key: barycenter(name, ref)
+      }))
+      scored.sort((a, b) => {
+        const ka = Number.isNaN(a.key) ? a.i : a.key
+        const kb = Number.isNaN(b.key) ? b.i : b.key
+        return ka !== kb ? ka - kb : prevIndex.get(a.name)! - prevIndex.get(b.name)!
+      })
+      layers[li] = scored.map((s) => s.name)
+    }
+  }
+
   const pos = new Map<string, { x: number; y: number }>()
 
   let mainCursor = 0

@@ -21,7 +21,7 @@ export function inferShape(label: string): NodeType {
   return 'process'
 }
 
-function toTreeLayoutNode(tn: TreeNode): TreeLayoutNode {
+function toTreeLayoutNode(tn: TreeNode, fontSize: number): TreeLayoutNode {
   const shape = inferShape(tn.label)
   const isDecision = shape === 'decision'
   return {
@@ -29,9 +29,9 @@ function toTreeLayoutNode(tn: TreeNode): TreeLayoutNode {
     label: tn.label,
     branch: tn.branch,
     // 宽度按文字自适应（中文按 1em），判断节点额外加宽以容纳分支
-    w: Math.min(280, Math.max(isDecision ? 150 : 124, estimateTextWidth(tn.label, 13) + (isDecision ? 56 : 34))),
+    w: Math.min(280, Math.max(isDecision ? 150 : 124, estimateTextWidth(tn.label, fontSize) + (isDecision ? 56 : 34))),
     h: 62,
-    children: tn.children.map(toTreeLayoutNode)
+    children: tn.children.map((c) => toTreeLayoutNode(c, fontSize))
   }
 }
 
@@ -43,7 +43,7 @@ function toTreeLayoutNode(tn: TreeNode): TreeLayoutNode {
 export function generateFlowchart(input: FlowchartInput): Diagram {
   const { text, settings, title = '业务流程图' } = input
   const { roots } = parseIndentText(text)
-  const treeRoots = roots.map(toTreeLayoutNode)
+  const treeRoots = roots.map((r) => toTreeLayoutNode(r, settings.fontSize))
 
   const pos = layoutTree(treeRoots, {
     direction: 'tb',

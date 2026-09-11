@@ -55,6 +55,11 @@ export interface Edge {
   label?: string
   cardinality?: string
   direction?: { from: EdgeDirection; to: EdgeDirection }
+  /**
+   * 显式折点（可选）。生成器已经知道正确走线时直接给出，
+   * 例如用例图里"角色沿走廊绕到目标用例"，比通用避障更准也更省算力。
+   */
+  points?: Array<{ x: number; y: number }>
   branch?: string
   dashed?: boolean
 }

@@ -1,8 +1,356 @@
-import type { EdgeDirection, Node } from '../types/diagram'
+import type { DiagramSettings, Edge, EdgeDirection, Node } from '../types/diagram'
+import { estimateTextWidth } from './text'
+
+export interface Pt {
+  x: number
+  y: number
+}
 
 /** 节点中心 */
 export function nodeCenter(n: Node): { x: number; y: number } {
   return { x: n.x + n.w / 2, y: n.y + n.h / 2 }
+}
+
+/** 椭圆型节点（属性 / 用例） */
+function isEllipse(n: Node): boolean {
+  return n.type === 'attribute' || n.type === 'usecase'
+}
+
+/** 菱形节点（联系 / 判断） */
+function isDiamond(n: Node): boolean {
+  return n.type === 'relation' || n.type === 'decision'
+}
+
+/**
+ * 求中心到边界、方向朝向 `to` 的交点。
+ *
+ * 旧实现只返回边框的中点（上=顶部中央、右=右侧中央），
+ * 于是斜向连线会从"边框中点"出发绕一大圈，甚至横穿中间的其他节点
+ * （用例图里角色→用例的线穿过前几个用例就是这么来的）。
+ * 这里改为按真实形状求交点：连线从最近的一侧自然射出。
+ */
+export function boundaryPoint(n: Node, to: Pt): Pt {
+  const c = nodeCenter(n)
+  const dx = to.x - c.x
+  const dy = to.y - c.y
+  if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return c
+  const hw = Math.max(0.5, n.w / 2)
+  const hh = Math.max(0.5, n.h / 2)
+
+  if (isEllipse(n)) {
+    // 椭圆参数方程：按角度缩放，保证交点在椭圆上
+    const t = 1 / Math.hypot(dx / hw, dy / hh)
+    return { x: c.x + dx * t, y: c.y + dy * t }
+  }
+  if (isDiamond(n)) {
+    // 菱形 |x|/hw + |y|/hh = 1
+    const t = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh)
+    return { x: c.x + dx * t, y: c.y + dy * t }
+  }
+  // 矩形
+  const tx = dx === 0 ? Infinity : hw / Math.abs(dx)
+  const ty = dy === 0 ? Infinity : hh / Math.abs(dy)
+  const t = Math.min(tx, ty)
+  return { x: c.x + dx * t, y: c.y + dy * t }
+}
+
+/** 线段与矩形是否相交（Liang–Barsky 裁剪），用于避障判定 */
+export function segIntersectsRect(a: Pt, b: Pt, r: Rect, pad = 0): boolean {
+  return clipSegToRect(a, b, r, pad) !== null
+}
+
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** 线段与矩形的裁剪结果（进入/离开参数 t），无交返回 null */
+export function clipSegToRect(a: Pt, b: Pt, r: Rect, pad = 0): { t0: number; t1: number } | null {
+  const x0 = r.x - pad
+  const y0 = r.y - pad
+  const x1 = r.x + r.w + pad
+  const y1 = r.y + r.h + pad
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  let t0 = 0
+  let t1 = 1
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-12) return q >= 0
+    const t = q / p
+    if (p < 0) {
+      if (t > t1) return false
+      if (t > t0) t0 = t
+    } else {
+      if (t < t0) return false
+      if (t < t1) t1 = t
+    }
+    return true
+  }
+  if (!clip(-dx, a.x - x0)) return null
+  if (!clip(dx, x1 - a.x)) return null
+  if (!clip(-dy, a.y - y0)) return null
+  if (!clip(dy, y1 - a.y)) return null
+  return { t0, t1 }
+}
+
+/** 节点是否应当被连线避让（文本/系统边界只作背景，不参与避障） */
+function isObstacle(n: Node): boolean {
+  return n.type !== 'text' && n.type !== 'system'
+}
+
+/** 多段折线与矩形相交的累计长度 */
+function pathCrossLen(pts: Pt[], r: Rect): number {
+  let total = 0
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y)
+    if (segLen < 1e-9) continue
+    const c = clipSegToRect(a, b, r, -2)
+    if (c) total += Math.max(0, c.t1 - c.t0) * segLen
+  }
+  return total
+}
+
+/**
+ * 连线路径：从 from 形状边界到 to 形状边界。
+ *
+ * 在直连会穿过其他节点时，尝试几种正交绕行（中点折、四分之一折、外部绕行），
+ * 选"穿过的障碍总长度最小"的那条；都不如直连时就保持直连，
+ * 避免为了避障把图绕得比穿过去还乱。
+ *
+ * 性能：先用包围盒把障碍过滤到"这条线可能经过的区域"，再逐个精确判定。
+ * 大图（几百个属性椭圆）里这一步把每帧开销从 O(E×N) 降到接近 O(E×k)。
+ */
+export function routeEdge(
+  from: Node,
+  to: Node,
+  fromDir: EdgeDirection = 'auto',
+  toDir: EdgeDirection = 'auto',
+  obstacles: Node[] = []
+): Pt[] {
+  // 手动指定了方向（连线工具的"上/右/下/左"）时沿用旧的正交折线行为
+  const manual = fromDir !== 'auto' || toDir !== 'auto'
+  if (manual) {
+    const pts = orthoPath(from, to, fromDir, toDir)
+    return clipPolylineEnds(pts, from, to)
+  }
+
+  const a = boundaryPoint(from, to)
+  const b = boundaryPoint(to, from)
+  const direct = [a, b]
+  if (obstacles.length === 0) return direct
+
+  // 包围盒预筛：连线和候选绕行最远不会超出两端点外扩 NEED 的区域
+  const NEED = 80
+  const minX = Math.min(a.x, b.x) - NEED
+  const maxX = Math.max(a.x, b.x) + NEED
+  const minY = Math.min(a.y, b.y) - NEED
+  const maxY = Math.max(a.y, b.y) + NEED
+  const blockers: Node[] = []
+  for (const n of obstacles) {
+    if (n.id === from.id || n.id === to.id || !isObstacle(n)) continue
+    if (n.x > maxX || n.x + n.w < minX || n.y > maxY || n.y + n.h < minY) continue
+    blockers.push(n)
+  }
+  if (blockers.length === 0) return direct
+
+  const directCost = blockers.reduce((s, n) => s + pathCrossLen(direct, { x: n.x, y: n.y, w: n.w, h: n.h }), 0)
+  if (directCost <= 0.5) return direct
+
+  // 候选绕行：沿主轴在中点附近折 1~2 次
+  const candidates: Pt[][] = []
+  const mx = (a.x + b.x) / 2
+  const my = (a.y + b.y) / 2
+  candidates.push([a, { x: mx, y: a.y }, { x: mx, y: b.y }, b])
+  candidates.push([a, { x: a.x, y: my }, { x: b.x, y: my }, b])
+  const q1x = (a.x * 3 + b.x) / 4
+  const q3x = (a.x + b.x * 3) / 4
+  candidates.push([a, { x: q1x, y: a.y }, { x: q1x, y: b.y }, b])
+  candidates.push([a, { x: q3x, y: a.y }, { x: q3x, y: b.y }, b])
+  const q1y = (a.y * 3 + b.y) / 4
+  const q3y = (a.y + b.y * 3) / 4
+  candidates.push([a, { x: a.x, y: q1y }, { x: b.x, y: q1y }, b])
+  candidates.push([a, { x: a.x, y: q3y }, { x: b.x, y: q3y }, b])
+
+  let best = direct
+  let bestCost = directCost
+  for (const cand of candidates) {
+    const cost = blockers.reduce((s, n) => s + pathCrossLen(cand, { x: n.x, y: n.y, w: n.w, h: n.h }), 0)
+    if (cost < bestCost - 0.5) {
+      bestCost = cost
+      best = cand
+    }
+  }
+  return best
+}
+
+/** 旧版正交折线（手动指定方向时使用），端点先按中心方向取边框中点 */
+function orthoPath(from: Node, to: Node, fromDir: EdgeDirection, toDir: EdgeDirection): Pt[] {
+  const a = anchorPoint(from, fromDir)
+  const b = anchorPoint(to, toDir)
+  const horizontal = fromDir === 'left' || fromDir === 'right'
+  const vertical = fromDir === 'top' || fromDir === 'bottom'
+  if (horizontal && (toDir === 'left' || toDir === 'right')) {
+    const my = (a.y + b.y) / 2
+    return [a, { x: a.x, y: my }, { x: b.x, y: my }, b]
+  }
+  if (vertical && (toDir === 'top' || toDir === 'bottom')) {
+    const mx = (a.x + b.x) / 2
+    return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]
+  }
+  if (horizontal && (toDir === 'top' || toDir === 'bottom')) {
+    const mx = (a.x + b.x) / 2
+    return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]
+  }
+  if (vertical && (toDir === 'left' || toDir === 'right')) {
+    const my = (a.y + b.y) / 2
+    return [a, { x: a.x, y: my }, { x: b.x, y: my }, b]
+  }
+  return [a, b]
+}
+
+/** 把折线首尾端点吸附到两个节点的形状边界上（手动折线用） */
+function clipPolylineEnds(pts: Pt[], from: Node, to: Node): Pt[] {
+  if (pts.length < 2) return pts
+  const out = pts.map((p) => ({ ...p }))
+  const nextFrom = out[1]
+  const prevTo = out[out.length - 2]
+  out[0] = boundaryPoint(from, nextFrom)
+  out[out.length - 1] = boundaryPoint(to, prevTo)
+  return out
+}
+
+/** 折线可见段的中点（用于放标签，保证不落在端点节点的形状里） */
+export function visibleSegmentMid(pts: Pt[]): Pt {
+  if (pts.length === 0) return { x: 0, y: 0 }
+  if (pts.length === 1) return pts[0]
+  // 取最长的一段，标签更不容易压住节点
+  let bestI = 0
+  let bestLen = -1
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+    if (len > bestLen) {
+      bestLen = len
+      bestI = i
+    }
+  }
+  const a = pts[bestI]
+  const b = pts[bestI + 1]
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+}
+
+/** 连线标签的尺寸（胶囊底衬），画布与导出共用同一套计算 */
+export function edgeLabelSize(label: string, settings: DiagramSettings): { w: number; h: number; size: number } {
+  const size = Math.max(9, settings.fontSize - 1)
+  return { w: Math.max(22, estimateTextWidth(label, size) + 14), h: size + 9, size }
+}
+
+/**
+ * 计算所有连线标签的落点。
+ *
+ * 旧实现直接把标签放在路径中点，于是"1"/"N"这类基数标签常常压在实体或联系上。
+ * 这里按"沿路径滑动 + 垂直偏移"寻找第一个不与节点/其他标签相撞的位置。
+ */
+export function placeEdgeLabels(
+  items: Array<{ id: string; label: string; pts: Pt[]; from: Node; to: Node }>,
+  nodes: Node[],
+  settings: DiagramSettings
+): Map<string, { x: number; y: number; w: number; h: number }> {
+  const result = new Map<string, { x: number; y: number; w: number; h: number }>()
+  const obstacles: Rect[] = nodes
+    .filter(isObstacle)
+    .map((n) =>
+      isEllipse(n)
+        ? {
+            x: n.x + n.w / 2 - (n.w / 2) * Math.SQRT1_2,
+            y: n.y + n.h / 2 - (n.h / 2) * Math.SQRT1_2,
+            w: n.w * Math.SQRT1_2,
+            h: n.h * Math.SQRT1_2
+          }
+        : { x: n.x, y: n.y, w: n.w, h: n.h }
+    )
+  const placed: Rect[] = []
+  const hit = (r: Rect): boolean =>
+    obstacles.some((o) => r.x < o.x + o.w + 2 && r.x + r.w + 2 > o.x && r.y < o.y + o.h + 2 && r.y + r.h + 2 > o.y) ||
+    placed.some((o) => r.x < o.x + o.w + 3 && r.x + r.w + 3 > o.x && r.y < o.y + o.h + 3 && r.y + r.h + 3 > o.y)
+
+  // 先放长的（»include« 这类）标签，短标签更容易找到空位
+  const ordered = [...items].sort((a, b) => b.label.length - a.label.length)
+  for (const it of ordered) {
+    const { w, h } = edgeLabelSize(it.label, settings)
+    const pts = it.pts
+    if (pts.length < 2) {
+      result.set(it.id, { x: pts[0]?.x ?? 0, y: pts[0]?.y ?? 0, w, h })
+      continue
+    }
+    // 沿整条路径按 t 采样，垂直方向再试几个偏移。
+    // 候选数量刻意压得很小（9 个采样点 × 7 个偏移上下界提前退出）：
+    // 这里每帧都要跑，候选一多，几百条边的大图立刻掉到 10fps 以下。
+    const OFF = [0, h * 0.8, -h * 0.8, h * 1.7, -h * 1.7]
+    let best: { x: number; y: number } | null = null
+    let bestScore = Infinity
+    const samples = [0.5, 0.4, 0.6, 0.32, 0.68]
+    // 路径总长与各段前缀和只算一次
+    const segLens: number[] = []
+    let total = 0
+    for (let i = 0; i < pts.length - 1; i++) {
+      const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+      segLens.push(len)
+      total += len
+    }
+    if (total < 1e-6) {
+      result.set(it.id, { x: pts[0].x, y: pts[0].y, w, h })
+      placed.push({ x: pts[0].x - w / 2, y: pts[0].y - h / 2, w, h })
+      continue
+    }
+    outer: for (const t of samples) {
+      const goal = t * total
+      let acc = 0
+      let segIdx = 0
+      for (let i = 0; i < segLens.length; i++) {
+        if (acc + segLens[i] >= goal) {
+          segIdx = i
+          break
+        }
+        acc += segLens[i]
+        segIdx = i
+      }
+      const a = pts[segIdx]
+      const b = pts[segIdx + 1] ?? pts[segIdx]
+      const segLen = segLens[segIdx] || 1
+      const local = Math.min(1, Math.max(0, (goal - acc) / segLen))
+      const px = a.x + (b.x - a.x) * local
+      const py = a.y + (b.y - a.y) * local
+      const nx = -(b.y - a.y) / segLen
+      const ny = (b.x - a.x) / segLen
+      for (const off of OFF) {
+        const cx = px + nx * off
+        const cy = py + ny * off
+        const r: Rect = { x: cx - w / 2, y: cy - h / 2, w, h }
+        const score = (hit(r) ? 1000 : 0) + Math.abs(off) + Math.abs(t - 0.5) * 40
+        if (score < bestScore) {
+          bestScore = score
+          best = { x: cx, y: cy }
+        }
+        if (score < 1) break outer
+      }
+    }
+    const center = best ?? visibleSegmentMid(pts)
+    result.set(it.id, { x: center.x, y: center.y, w, h })
+    placed.push({ x: center.x - w / 2, y: center.y - h / 2, w, h })
+  }
+  return result
+}
+
+/** 从 Edge 构建路由所需的输入；生成器已给出显式折点时优先采用 */
+export function edgeRouteFor(edge: Edge, from: Node, to: Node, obstacles: Node[]): Pt[] {
+  if (edge.points && edge.points.length >= 2) return edge.points.map((p) => ({ x: p.x, y: p.y }))
+  const fd: EdgeDirection = edge.direction?.from && edge.direction.from !== 'auto' ? edge.direction.from : 'auto'
+  const td: EdgeDirection = edge.direction?.to && edge.direction.to !== 'auto' ? edge.direction.to : 'auto'
+  return routeEdge(from, to, fd, td, obstacles)
 }
 
 /** 判断两个节点相对方向（用于"自动"连线方向） */
@@ -37,40 +385,19 @@ export function anchorPoint(n: Node, dir: EdgeDirection): { x: number; y: number
 
 /**
  * 计算边的路径点集（折线）。
- * 简化为：按起点/终点方向生成正交折线；任意方向退化为直线。
+ *
+ * auto 方向下端点吸附在形状边界（不再固定用边框中点），必要时绕开障碍节点；
+ * 手动指定了上/下/左/右时沿用正交折线。
+ * `obstacles` 是可选的避障候选（通常传整张图的节点）。
  */
 export function edgePath(
   from: Node,
   to: Node,
   fromDir: EdgeDirection,
-  toDir: EdgeDirection
-): Array<{ x: number; y: number }> {
-  const a = anchorPoint(from, fromDir)
-  const b = anchorPoint(to, toDir)
-  const horizontal = fromDir === 'left' || fromDir === 'right'
-  const vertical = fromDir === 'top' || fromDir === 'bottom'
-
-  if (fromDir === 'auto' || toDir === 'auto') return [a, b]
-
-  // 正交折线：起点沿 fromDir 出，折一次，进入 toDir
-  if (horizontal && (toDir === 'top' || toDir === 'bottom')) {
-    const mx = (a.x + b.x) / 2
-    return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]
-  }
-  if (vertical && (toDir === 'left' || toDir === 'right')) {
-    const my = (a.y + b.y) / 2
-    return [a, { x: a.x, y: my }, { x: b.x, y: my }, b]
-  }
-  if (horizontal && (toDir === 'left' || toDir === 'right')) {
-    // 同向水平：可能需要绕行，简化为直线+中点偏移
-    const my = (a.y + b.y) / 2
-    return [a, { x: a.x, y: my }, { x: b.x, y: my }, b]
-  }
-  if (vertical && (toDir === 'top' || toDir === 'bottom')) {
-    const mx = (a.x + b.x) / 2
-    return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]
-  }
-  return [a, b]
+  toDir: EdgeDirection,
+  obstacles: Node[] = []
+): Pt[] {
+  return routeEdge(from, to, fromDir, toDir, obstacles)
 }
 
 const fix = (n: number): number => Math.round(n * 100) / 100

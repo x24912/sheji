@@ -132,6 +132,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         const chipW = 26
         const chipH = Math.max(14, Math.min(18, settings.rowH - 6))
         const gradId = `tbl-head-${node.id}`
+          const fieldFont = settings.fontFamily === 'default' ? undefined : settings.fontFamily
         return (
           <g>
             <defs>
@@ -154,14 +155,14 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
             {/* 字段行斑马纹 */}
             {fields.map((_, i) =>
               i % 2 === 1 ? (
-                <rect key={i} x={x} y={y + headerH + i * settings.rowH} width={w} height={settings.rowH} fill={TABLE_ZEBRA} />
+                <rect key={i} x={x + 1} y={y + headerH + i * settings.rowH} width={w - 2} height={settings.rowH} fill={TABLE_ZEBRA} />
               ) : null
             )}
             <path
               d={`M ${x} ${y + 8} Q ${x} ${y} ${x + 8} ${y} L ${x + w - 8} ${y} Q ${x + w} ${y} ${x + w} ${y + 8} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z`}
               fill={`url(#${gradId})`}
             />
-            <text x={x + 10} y={y + 19} fontSize={settings.fontSize} fontWeight={600} fill="#ffffff" style={{ pointerEvents: 'none' }}>
+            <text x={x + 10} y={y + 19} fontSize={settings.fontSize} fontWeight={600} fill="#ffffff" fontFamily={fieldFont} style={{ pointerEvents: 'none' }}>
               {node.label}
             </text>
             {fields.map((f, i) => {
@@ -175,6 +176,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
                     y={cy + settings.fontSize * 0.35}
                     fontSize={settings.fontSize - 1}
                     fill={NODE_TEXT_COLOR}
+                      fontFamily={fieldFont}
                     textDecoration={settings.pkUnderline && f.pk ? 'underline' : undefined}
                     style={{ pointerEvents: 'none' }}
                   >
@@ -187,6 +189,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
                       textAnchor="end"
                       fontSize={settings.fontSize - 2}
                       fill={MUTED_TEXT_COLOR}
+                        fontFamily={fieldFont}
                       style={{ pointerEvents: 'none' }}
                     >
                       {f.type}

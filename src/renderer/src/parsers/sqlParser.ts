@@ -1,4 +1,6 @@
-import { Parser } from 'node-sql-parser'
+// 只引入 MySQL 方言：`node-sql-parser` 的默认入口会把 14 种方言全部打进包里
+// （打包产物因此达到 4.6MB，冷启动明显变慢），而本工具只处理 MySQL 建表语句。
+import { Parser } from 'node-sql-parser/build/mysql'
 
 export interface Column {
   name: string

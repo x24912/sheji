@@ -3,9 +3,10 @@ import { nanoid } from 'nanoid'
 import { useDiagramStore } from '../../store/useDiagramStore'
 import type { DiagramKind, DiagramSettings, Edge, EdgeDirection, Node } from '../../types/diagram'
 import { MAX_SCALE, MIN_SCALE, clampScale, computeFitViewport, zoomAt } from '../../utils/viewport'
+import { edgeRouteFor, placeEdgeLabels, type Pt } from '../../utils/geom'
 import { CANVAS_BG, EDGE_COLOR, SHADOW_FILTER_ID } from '../../theme/theme'
 import BranchDialog from './BranchDialog'
-import EdgeShape from './EdgeShape'
+import EdgeShape, { type LabelBox } from './EdgeShape'
 import InlineEditor from './InlineEditor'
 import NodeShape from './NodeShape'
 
@@ -64,6 +65,8 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   const [connectingFrom, setConnectingFrom] = useState<string | null>(null)
   const [branchFor, setBranchFor] = useState<string | null>(null)
   const [spaceDown, setSpaceDown] = useState(false)
+  /** 手势结束后 +1，用于强制刷新连线/标签的 memo（节点引用本身没变） */
+  const [gestureTick, setGestureTick] = useState(0)
 
   const svgRef = useRef<SVGSVGElement>(null)
   /** 手势开始时的 SVG 屏幕矩形，避免 pointermove 每帧触发 getBoundingClientRect */
@@ -98,6 +101,72 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     () => diagram.edges.filter((e) => nodesById.has(e.from) && nodesById.has(e.to)),
     [diagram.edges, nodesById]
   )
+
+  /**
+   * 连线路径与标签落点在这里统一算一次。
+   *
+   * 这两件事都是"全图相关"的（避障要看所有节点、标签要互相不重叠），
+   * 放在每个 EdgeShape 里各算各的既不准确也浪费。
+   *
+   * 注意：E-R 总图里属性椭圆是围着实体铺开的，实体→属性这类短连线在密集时
+   * 必然要"路过"同扇区的兄弟属性——那是 Chen 氏画法本身的形态，不是缺陷。
+   * 所以 E-R 图的避障只看实体与联系，否则路由会为了躲属性把线绕得乱七八糟。
+   *
+   * 性能：`nodes` 只依赖节点数组的引用。拖拽一个节点会换掉 nodes 引用，
+   * 这里就会整图重算——388 节点的 E-R 图实测要 85ms/帧（约 12fps）。
+   * 因此额外维护一个"手势中"的快路径：只重算与被拖节点相连的边，
+   * 其余边沿用上一帧结果（见 dragOverrides）。
+   */
+  const routesRef = useRef<{ key: unknown; routes: Map<string, Pt[]>; labels: Map<string, LabelBox> } | null>(null)
+  const dragAnchorRef = useRef<{ id: string; nodes: Node[]; edges: Edge[] } | null>(null)
+
+  const computeRoutes = useCallback(
+    (nodes: Node[], edges: Edge[], obs: Node[]): { routes: Map<string, Pt[]>; labels: Map<string, LabelBox> } => {
+      const routes = new Map<string, Pt[]>()
+      const labels: Array<{ id: string; label: string; pts: Pt[]; from: Node; to: Node }> = []
+      const byId = new Map(nodes.map((n) => [n.id, n]))
+      for (const e of edges) {
+        const from = byId.get(e.from)
+        const to = byId.get(e.to)
+        if (!from || !to) continue
+        const pts = edgeRouteFor(e, from, to, obs)
+        routes.set(e.id, pts)
+        const label = e.cardinality ?? e.label ?? e.branch
+        if (label) labels.push({ id: e.id, label, pts, from, to })
+      }
+      return { routes, labels: placeEdgeLabels(labels, nodes, settings) }
+    },
+    [settings]
+  )
+
+  const obstacleNodes = useMemo(
+    () => (kind === 'erTotal' || kind === 'erSingle' ? diagram.nodes.filter((n) => n.type !== 'attribute') : diagram.nodes),
+    [diagram.nodes, kind]
+  )
+
+  const { routeMap, labelMap } = useMemo(() => {
+    // 手势进行中：只有被拖节点相关的边需要重算，且标签暂不重排（松手后再排一次）
+    const drag = dragAnchorRef.current
+    if (drag && routesRef.current) {
+      const moved = new Set<string>()
+      for (const e of drag.edges) if (e.from === drag.id || e.to === drag.id) moved.add(e.id)
+      const prev = routesRef.current.routes
+      const routes = new Map(prev)
+      const byId = nodesById
+      for (const e of drag.edges) {
+        if (!moved.has(e.id)) continue
+        const from = byId.get(e.from)
+        const to = byId.get(e.to)
+        if (!from || !to) continue
+        routes.set(e.id, edgeRouteFor(e, from, to, obstacleNodes))
+      }
+      return { routeMap: routes, labelMap: routesRef.current.labels }
+    }
+    const next = computeRoutes(diagram.nodes, renderEdges, obstacleNodes)
+    routesRef.current = { key: diagram.nodes, routes: next.routes, labels: next.labels }
+    return { routeMap: next.routes, labelMap: next.labels }
+    // gestureTick: 手势结束（引用未变）时也要重排一次
+  }, [computeRoutes, diagram.nodes, renderEdges, nodesById, obstacleNodes, gestureTick])
 
   // ---- 视口自动适配 ----
   // 仅在图类型切换 / 显式请求适配时执行；节点增删不再触发，
@@ -256,6 +325,12 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
       setSelected([])
       panCandidate.current = null
     }
+    // 手势结束：解除快路径，让连线与标签做一次完整重排
+    if (dragAnchorRef.current) {
+      dragAnchorRef.current = null
+      // 触发一次重算（nodes 引用没变，用 setState 强制刷新 memo）
+      setGestureTick((v) => v + 1)
+    }
     dragState.current = null
     panState.current = null
   }
@@ -323,6 +398,8 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
     const w = toWorld(e.clientX, e.clientY)
     dragState.current = { id: node.id, dx: w.x - node.x, dy: w.y - node.y, moved: false }
+    // 拖拽快路径的锚点：记下当前节点/边集合，帧内只重算与它相连的边
+    dragAnchorRef.current = { id: node.id, nodes: diagram.nodes, edges: diagram.edges }
   }
 
   const finishEdge = (fromId: string, toId: string, branch: string | undefined): void => {
@@ -461,8 +538,9 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
             <EdgeShape
               key={edge.id}
               edge={edge}
-              from={nodesById.get(edge.from)!}
-              to={nodesById.get(edge.to)!}
+              points={routeMap.get(edge.id) ?? []}
+              label={edge.cardinality ?? edge.label ?? edge.branch}
+              labelBox={labelMap.get(edge.id)}
               settings={settings}
               selected={selectedSet.has(edge.id)}
             />
@@ -500,6 +578,20 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
           onSave={(label) => saveEdit(editingId, label)}
           onCancel={() => setEditingId(null)}
         />
+      )}
+
+      {/* 空画布引导：切到还没生成过的图时不至于是一片空白让人不知所措 */}
+      {diagram.nodes.length === 0 && !connecting && (
+        <div style={emptyStyle}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: '#64748b', marginBottom: 8 }}>
+            还没有内容
+          </div>
+          <div style={{ fontSize: 12.5, color: '#94a3b8', lineHeight: 1.9 }}>
+            在左侧粘贴{kind === 'structure' || kind === 'usecase' || kind === 'flowchart' ? '文本后点击「生成」' : '建表 SQL 后点击「生成」'}
+            <br />
+            或直接双击画布空白处手工新建节点
+          </div>
+        </div>
       )}
 
       {/* 状态提示条 */}
@@ -574,6 +666,17 @@ const zoomBtnStyle: React.CSSProperties = {
   fontSize: 13,
   lineHeight: '22px',
   cursor: 'pointer'
+}
+
+/** 空画布引导文案（居中，不拦截鼠标事件，方便直接双击新建节点） */
+const emptyStyle: React.CSSProperties = {
+  position: 'absolute',
+  top: '50%',
+  left: '50%',
+  transform: 'translate(-50%, -50%)',
+  textAlign: 'center',
+  pointerEvents: 'none',
+  userSelect: 'none'
 }
 
 const tipStyle: React.CSSProperties = {

@@ -3,6 +3,7 @@ out/
 dist/
 *.log
 *.tsbuildinfo
+agent-loop/
 *.blockmap
 builder-debug.yml
 .vite/
@@ -16,3 +17,7 @@ desktop.ini
 .DS_Store
 .kun-canvas/
 .kunsdd/
+# 观感审查台的输出产物（脚本保留在 .review/，仓库只跟踪源码）
+.review/*.svg
+.review/*.png
+.review/*.txt

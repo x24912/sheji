@@ -1,4 +1,14 @@
-/** 树形布局：Reingold–Tilford 简化版（子树宽度累计 + 居中） */
+/**
+ * 树形布局：Reingold–Tilford 简化版。
+ *
+ * 关键点：以「子树实际宽度」为单位做相邻紧凑排布，父节点居中于自己的子节点。
+ *
+ * 旧实现用"给父节点预留自身宽度的槽位"来排兄弟，于是当父节点是个很长的
+ * 判断节点（如"支付是否成功？"约 200px）时，它的孩子会被推得很远，
+ * 同一层的兄弟间距从 30px 到 248px 不等 —— 这也是"看着不整齐"的主因之一。
+ * 现在改为：先量出每棵子树的宽度，紧凑地挨着放（间距 = nodeGap），
+ * 父节点只在自己比子树更宽时才占用额外空间，父节点居中于子树块。
+ */
 
 export interface TreeLayoutNode {
   id: string
@@ -21,19 +31,69 @@ export interface TreeLayoutOptions {
   rootY: number
 }
 
-function subtreeExtent(node: TreeLayoutNode, opts: TreeLayoutOptions): { main: number; sub: number } {
-  // main=沿展开方向的尺寸（宽 for tb，高 for lr）；sub=垂直方向的尺寸
-  const main = opts.direction === 'tb' ? node.w : node.h
-  if (node.children.length === 0) return { main, sub: opts.direction === 'tb' ? node.h : node.w }
-  let subSum = 0
-  let maxSub = 0
-  for (const c of node.children) {
-    const e = subtreeExtent(c, opts)
-    subSum += e.main + opts.nodeGap
-    maxSub = Math.max(maxSub, e.sub)
+/** 沿展开方向的自身尺寸 */
+function mainOf(n: TreeLayoutNode, dir: 'tb' | 'lr'): number {
+  return dir === 'tb' ? n.w : n.h
+}
+
+/** 垂直方向的自身尺寸 */
+function subOf(n: TreeLayoutNode, dir: 'tb' | 'lr'): number {
+  return dir === 'tb' ? n.h : n.w
+}
+
+/** 子树在展开方向上占用的宽度 */
+function subtreeMain(n: TreeLayoutNode, opts: TreeLayoutOptions): number {
+  if (n.children.length === 0) return mainOf(n, opts.direction)
+  let sum = 0
+  for (const c of n.children) sum += subtreeMain(c, opts) + opts.nodeGap
+  sum -= opts.nodeGap
+  // 父节点比子树还宽时（长文本），子树块至少要能容下父节点
+  return Math.max(mainOf(n, opts.direction), sum)
+}
+
+/**
+ * 递归排布：`start` 是分配给这棵子树在展开方向上区间的左（上）边界，
+ * 返回该子树实际占用的长度。父节点居中于自己的子节点块。
+ */
+function placeSubtree(
+  node: TreeLayoutNode,
+  start: number,
+  crossStart: number,
+  opts: TreeLayoutOptions,
+  out: Map<string, { x: number; y: number }>
+): void {
+  const dir = opts.direction
+  const mySelfMain = mainOf(node, dir)
+  const mySelfSub = subOf(node, dir)
+
+  if (node.children.length === 0) {
+    const mainPos = start + mySelfMain / 2
+    if (dir === 'tb') out.set(node.id, { x: mainPos, y: crossStart + mySelfSub / 2 })
+    else out.set(node.id, { x: crossStart + mySelfSub / 2, y: mainPos })
+    return
   }
-  subSum -= opts.nodeGap
-  return { main: Math.max(main, subSum), sub: (opts.direction === 'tb' ? node.h : node.w) + opts.levelGap + maxSub }
+
+  // 子节点块的总宽（紧凑相邻）
+  let childrenMain = 0
+  for (const c of node.children) childrenMain += subtreeMain(c, opts) + opts.nodeGap
+  childrenMain -= opts.nodeGap
+
+  // 父节点居中于子节点块；若父节点更宽，则子块整体居中于父节点
+  const ownMain = Math.max(mySelfMain, childrenMain)
+  const ownStart = start + (ownMain - mySelfMain) / 2
+  const childStart = start + (ownMain - childrenMain) / 2
+
+  const parentMainPos = ownStart + mySelfMain / 2
+  if (dir === 'tb') out.set(node.id, { x: parentMainPos, y: crossStart + mySelfSub / 2 })
+  else out.set(node.id, { x: crossStart + mySelfSub / 2, y: parentMainPos })
+
+  const childCrossStart = crossStart + mySelfSub + opts.levelGap
+  let cursor = childStart
+  for (const c of node.children) {
+    const w = subtreeMain(c, opts)
+    placeSubtree(c, cursor, childCrossStart, opts, out)
+    cursor += w + opts.nodeGap
+  }
 }
 
 export function layoutTree(
@@ -41,48 +101,37 @@ export function layoutTree(
   opts: TreeLayoutOptions
 ): Map<string, { x: number; y: number }> {
   const result = new Map<string, { x: number; y: number }>()
+  if (roots.length === 0) return result
 
-  // 递归布局：返回该子树占用的总宽度（tb）或总高度（lr）
-  const place = (node: TreeLayoutNode, x: number, y: number): number => {
-    result.set(node.id, { x, y })
-    if (node.children.length === 0) {
-      return opts.direction === 'tb' ? node.w : node.h
-    }
-    const childGap = opts.nodeGap
-    const childExtents = node.children.map((c) => subtreeExtent(c, opts))
-    const totalMain = childExtents.reduce((s, e) => s + e.main, 0) + childGap * (node.children.length - 1)
-    let cursor = -totalMain / 2
-    let maxSub = 0
-    for (let i = 0; i < node.children.length; i++) {
-      const child = node.children[i]
-      const ext = childExtents[i]
-      const childMain = ext.main
-      let childPos: { x: number; y: number }
-      if (opts.direction === 'tb') {
-        childPos = { x: x + cursor + childMain / 2, y: y + node.h + opts.levelGap }
-      } else {
-        childPos = { x: x + node.w + opts.levelGap, y: y + cursor + childMain / 2 }
-      }
-      const sub = place(child, childPos.x, childPos.y)
-      maxSub = Math.max(maxSub, sub)
-      cursor += childMain + childGap
-    }
-    return opts.direction === 'tb' ? totalMain : maxSub
-  }
-
-  // 多根：水平排列
+  // 多根：沿展开方向依次排开
   let cursor = 0
   for (const root of roots) {
-    const ext = subtreeExtent(root, opts)
-    let pos: { x: number; y: number }
-    if (opts.direction === 'tb') {
-      pos = { x: opts.rootX + cursor + ext.main / 2, y: opts.rootY }
-    } else {
-      pos = { x: opts.rootX, y: opts.rootY + cursor + ext.main / 2 }
-    }
-    place(root, pos.x, pos.y)
-    cursor += ext.main + opts.nodeGap * 2
+    const w = subtreeMain(root, opts)
+    placeSubtree(root, cursor, 0, opts, result)
+    cursor += w + opts.nodeGap * 2
   }
 
-  return result
+  // 平移到 rootX / rootY 为左上角
+  let minMain = Infinity
+  let minSub = Infinity
+  for (const p of result.values()) {
+    if (opts.direction === 'tb') {
+      minMain = Math.min(minMain, p.x)
+      minSub = Math.min(minSub, p.y)
+    } else {
+      minMain = Math.min(minMain, p.y)
+      minSub = Math.min(minSub, p.x)
+    }
+  }
+  if (!Number.isFinite(minMain)) return result
+  const shiftMain = opts.direction === 'tb' ? opts.rootX - minMain : opts.rootY - minMain
+  const shiftSub = opts.direction === 'tb' ? opts.rootY - minSub : opts.rootX - minSub
+  const shifted = new Map<string, { x: number; y: number }>()
+  for (const [id, p] of result) {
+    shifted.set(
+      id,
+      opts.direction === 'tb' ? { x: p.x + shiftMain, y: p.y + shiftSub } : { x: p.x + shiftSub, y: p.y + shiftMain }
+    )
+  }
+  return shifted
 }
