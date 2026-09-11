@@ -1,0 +1,590 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { nanoid } from 'nanoid'
+import { useDiagramStore } from '../../store/useDiagramStore'
+import type { DiagramKind, DiagramSettings, Edge, EdgeDirection, Node } from '../../types/diagram'
+import { MAX_SCALE, MIN_SCALE, clampScale, computeFitViewport, zoomAt } from '../../utils/viewport'
+import { CANVAS_BG, EDGE_COLOR, SHADOW_FILTER_ID } from '../../theme/theme'
+import BranchDialog from './BranchDialog'
+import EdgeShape from './EdgeShape'
+import InlineEditor from './InlineEditor'
+import NodeShape from './NodeShape'
+
+interface CanvasProps {
+  connectDirs: { from: EdgeDirection; to: EdgeDirection }
+  connecting: boolean
+  onConnectingChange: (v: boolean) => void
+  /** 触发自动适配视口（重新生成图后传 1） */
+  fitSignal?: number
+}
+
+const GRID_SIZE = 24
+/** 判定“开始拖动”的屏幕像素阈值，低于此值视为单击（不写历史） */
+const DRAG_THRESHOLD = 0.5
+
+/** 双击空白处新建节点的默认形状（按当前图类型给合理默认值） */
+function newNodeFor(kind: DiagramKind, x: number, y: number, s: DiagramSettings): Node {
+  const base = { id: nanoid(8), x: Math.round(x), y: Math.round(y), label: '新节点' }
+  switch (kind) {
+    case 'erd':
+      return {
+        ...base,
+        type: 'table',
+        w: s.tableMinW,
+        h: 28 + s.rowH * 2 + 8,
+        data: { fields: [] }
+      }
+    case 'usecase':
+      return { ...base, type: 'usecase', w: s.usecaseW, h: s.usecaseH }
+    case 'flowchart':
+      return { ...base, type: 'process', w: 120, h: 60 }
+    case 'structure':
+      return { ...base, type: 'entity', w: 140, h: 40 }
+    default:
+      return { ...base, type: 'entity', w: s.entityW, h: s.entityH }
+  }
+}
+
+export default function Canvas({ connectDirs, connecting, onConnectingChange, fitSignal = 0 }: CanvasProps): JSX.Element {
+  const diagram = useDiagramStore((s) => s.diagrams[s.activeKind])
+  const selectedIds = useDiagramStore((s) => s.selectedIds)
+  const setSelected = useDiagramStore((s) => s.setSelected)
+  const moveNode = useDiagramStore((s) => s.moveNode)
+  const updateNode = useDiagramStore((s) => s.updateNode)
+  const addNode = useDiagramStore((s) => s.addNode)
+  const removeItems = useDiagramStore((s) => s.removeItems)
+  const addEdge = useDiagramStore((s) => s.addEdge)
+  const commit = useDiagramStore((s) => s.commit)
+  const undo = useDiagramStore((s) => s.undo)
+  const redo = useDiagramStore((s) => s.redo)
+
+  const [scale, setScale] = useState(1)
+  const [tx, setTx] = useState(60)
+  const [ty, setTy] = useState(60)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [connectingFrom, setConnectingFrom] = useState<string | null>(null)
+  const [branchFor, setBranchFor] = useState<string | null>(null)
+  const [spaceDown, setSpaceDown] = useState(false)
+
+  const svgRef = useRef<SVGSVGElement>(null)
+  /** 手势开始时的 SVG 屏幕矩形，避免 pointermove 每帧触发 getBoundingClientRect */
+  const rectRef = useRef<DOMRect | null>(null)
+  const dragState = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null)
+  const panState = useRef<{ clientX: number; clientY: number; tx: number; ty: number } | null>(null)
+  /** 空白区域左键按下候选（区分“点击取消选择”与“左键拖动平移”） */
+  const panCandidate = useRef<{ clientX: number; clientY: number; tx: number; ty: number } | null>(null)
+  /** 判断节点连线：记录源节点（分支弹窗确认时使用） */
+  const sourceRef = useRef<string | null>(null)
+  /** rAF 节流：合并同一帧内的多次 pointermove，只写一次 store */
+  const pendingRef = useRef<{ clientX: number; clientY: number } | null>(null)
+  const rafRef = useRef<number | null>(null)
+  const spaceRef = useRef(false)
+
+  /** 最新视口参数（供手势回调读取，避免闭包过期） */
+  const viewRef = useRef({ scale, tx, ty })
+  viewRef.current = { scale, tx, ty }
+
+  const kind = diagram.kind
+  const settings = diagram.settings
+
+  const nodesById = useMemo(() => {
+    const m = new Map<string, Node>()
+    for (const n of diagram.nodes) m.set(n.id, n)
+    return m
+  }, [diagram.nodes])
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+
+  const renderEdges = useMemo(
+    () => diagram.edges.filter((e) => nodesById.has(e.from) && nodesById.has(e.to)),
+    [diagram.edges, nodesById]
+  )
+
+  // ---- 视口自动适配 ----
+  // 仅在图类型切换 / 显式请求适配时执行；节点增删不再触发，
+  // 否则删一个节点整张图会突然缩放平移（旧行为）。
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return
+    // 必须用 SVG 的真实像素尺寸：该 <svg> 没有 viewBox 属性，
+    // svg.viewBox.baseVal 恒为 0，会把缩放钳到 15%（v0.3.0 的缺陷）。
+    const rect = svg.getBoundingClientRect()
+    const viewW = rect.width || svg.clientWidth
+    const viewH = rect.height || svg.clientHeight
+    const next = computeFitViewport(diagram.nodes, viewW, viewH)
+    setScale(next.scale)
+    setTx(next.tx)
+    setTy(next.ty)
+    // 依赖只保留 fitSignal 与图类型：nodes 数组内容变化不应重排视口
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitSignal, kind])
+
+  // ---- 滚轮缩放（原生监听以支持 preventDefault）----
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return
+    const onWheel = (e: WheelEvent): void => {
+      e.preventDefault()
+      const rect = svg.getBoundingClientRect()
+      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
+      // 以 ref 中的最新视口为基准，并同步回写，避免连续滚轮事件读到过期状态
+      const next = zoomAt(viewRef.current, factor, e.clientX - rect.left, e.clientY - rect.top)
+      viewRef.current = next
+      setScale(next.scale)
+      setTx(next.tx)
+      setTy(next.ty)
+    }
+    svg.addEventListener('wheel', onWheel, { passive: false })
+    return () => svg.removeEventListener('wheel', onWheel)
+  }, [])
+
+  // ---- 键盘：Delete 删除 / Escape 取消 / Ctrl+Z 撤销 / Ctrl+Y 重做 ----
+  useEffect(() => {
+    const isTyping = (t: EventTarget | null): boolean => {
+      const tag = (t as HTMLElement | null)?.tagName
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && !isTyping(e.target)) {
+        const key = e.key.toLowerCase()
+        if (key === 'z') {
+          e.preventDefault()
+          if (e.shiftKey) redo()
+          else undo()
+          return
+        }
+        if (key === 'y') {
+          e.preventDefault()
+          redo()
+          return
+        }
+      }
+      if (isTyping(e.target)) return
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
+        e.preventDefault()
+        removeItems(selectedIds)
+        setSelected([])
+      }
+      if (e.key === 'Escape') {
+        setEditingId(null)
+        setConnectingFrom(null)
+        onConnectingChange(false)
+        setBranchFor(null)
+        setSelected([])
+      }
+      if (e.code === 'Space') {
+        // 不 preventDefault：避免禁用按钮的空格激活；页面本身不滚动
+        spaceRef.current = true
+        setSpaceDown(true)
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (e.code === 'Space') {
+        spaceRef.current = false
+        setSpaceDown(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [selectedIds, removeItems, setSelected, onConnectingChange, undo, redo])
+
+  // ---- 坐标换算（用缓存的屏幕矩形）----
+  const toWorld = useCallback((clientX: number, clientY: number): { x: number; y: number } => {
+    const rect = rectRef.current ?? svgRef.current!.getBoundingClientRect()
+    const v = viewRef.current
+    return { x: (clientX - rect.left - v.tx) / v.scale, y: (clientY - rect.top - v.ty) / v.scale }
+  }, [])
+
+  // ---- 指针移动的合并刷新（同一帧只写一次 store / state）----
+  const flushPointer = useCallback((): void => {
+    rafRef.current = null
+    const p = pendingRef.current
+    if (!p) return
+    pendingRef.current = null
+
+    const drag = dragState.current
+    if (drag) {
+      const w = toWorld(p.clientX, p.clientY)
+      const nx = w.x - drag.dx
+      const ny = w.y - drag.dy
+      if (!drag.moved) {
+        // 首次真正移动才写历史：单纯点击不再污染撤销栈
+        const cur = nodesById.get(drag.id)
+        if (cur && Math.hypot(nx - cur.x, ny - cur.y) < DRAG_THRESHOLD) return
+        drag.moved = true
+        commit()
+      }
+      moveNode(drag.id, nx, ny)
+      return
+    }
+
+    const pan = panState.current
+    if (pan) {
+      setTx(pan.tx + (p.clientX - pan.clientX))
+      setTy(pan.ty + (p.clientY - pan.clientY))
+      return
+    }
+
+    const cand = panCandidate.current
+    if (cand && Math.hypot(p.clientX - cand.clientX, p.clientY - cand.clientY) > 4) {
+      panState.current = { clientX: cand.clientX, clientY: cand.clientY, tx: cand.tx, ty: cand.ty }
+      panCandidate.current = null
+      setTx(cand.tx + (p.clientX - cand.clientX))
+      setTy(cand.ty + (p.clientY - cand.clientY))
+    }
+  }, [toWorld, moveNode, commit, nodesById])
+
+  const onPointerMove = (e: React.PointerEvent): void => {
+    // 没有进行中的手势时不做任何调度（旧实现每次 hover 都会排一帧 rAF）
+    if (!dragState.current && !panState.current && !panCandidate.current) return
+    pendingRef.current = { clientX: e.clientX, clientY: e.clientY }
+    if (rafRef.current === null) rafRef.current = requestAnimationFrame(flushPointer)
+  }
+
+  const endGesture = (): void => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+      flushPointer()
+    }
+    // 空白点击（未拖动）：取消选择
+    if (panCandidate.current) {
+      setSelected([])
+      panCandidate.current = null
+    }
+    dragState.current = null
+    panState.current = null
+  }
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    }
+  }, [])
+
+  // ---- 视口缩放按钮：以画布中心为锚点 ----
+  const applyViewport = (next: { scale: number; tx: number; ty: number }): void => {
+    viewRef.current = next
+    setScale(next.scale)
+    setTx(next.tx)
+    setTy(next.ty)
+  }
+
+  const zoomTo = (target: number): void => {
+    const rect = svgRef.current?.getBoundingClientRect()
+    const cx = (rect?.width ?? 0) / 2
+    const cy = (rect?.height ?? 0) / 2
+    const v = viewRef.current
+    const nextScale = clampScale(target)
+    const k = nextScale / v.scale
+    applyViewport({
+      scale: nextScale,
+      tx: cx - (cx - v.tx) * k,
+      ty: cy - (cy - v.ty) * k
+    })
+  }
+
+  // ---- 节点 pointerdown ----
+  const onNodeDown = (e: React.PointerEvent, node: Node): void => {
+    e.stopPropagation()
+    // 空格 / 中键：无论在节点还是空白处，都进入平移
+    if (e.button === 1 || spaceRef.current) {
+      startPan(e)
+      return
+    }
+    if (e.button !== 0) return
+    if (connecting) {
+      if (connectingFrom === null) {
+        setConnectingFrom(node.id)
+      } else {
+        const from = nodesById.get(connectingFrom)
+        if (from && from.id !== node.id) {
+          if (from.type === 'decision') {
+            // 判断节点连线需选择分支
+            sourceRef.current = from.id
+            setBranchFor(node.id)
+          } else {
+            finishEdge(connectingFrom, node.id, undefined)
+          }
+        }
+        setConnectingFrom(null)
+        onConnectingChange(false)
+      }
+      return
+    }
+    // 普通选择 + 拖拽
+    setSelected([node.id])
+    setEditingId(null)
+    if (settings.fixedLayout) return
+    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
+    const w = toWorld(e.clientX, e.clientY)
+    dragState.current = { id: node.id, dx: w.x - node.x, dy: w.y - node.y, moved: false }
+  }
+
+  const finishEdge = (fromId: string, toId: string, branch: string | undefined): void => {
+    const edge: Edge = {
+      id: nanoid(8),
+      from: fromId,
+      to: toId,
+      branch,
+      label: branch,
+      direction: { from: connectDirs.from, to: connectDirs.to }
+    }
+    addEdge(edge)
+  }
+
+  const startPan = (e: React.PointerEvent): void => {
+    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
+    const v = viewRef.current
+    panCandidate.current = null
+    dragState.current = null
+    panState.current = { clientX: e.clientX, clientY: e.clientY, tx: v.tx, ty: v.ty }
+  }
+
+  // ---- 画布空白 pointerdown ----
+  const onCanvasDown = (e: React.PointerEvent): void => {
+    if (connecting) {
+      setConnectingFrom(null)
+      onConnectingChange(false)
+      return
+    }
+    if (spaceRef.current || e.button === 1) {
+      startPan(e)
+      return
+    }
+    if (e.button !== 0) return
+    const v = viewRef.current
+    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
+    panCandidate.current = { clientX: e.clientX, clientY: e.clientY, tx: v.tx, ty: v.ty }
+    setEditingId(null)
+  }
+
+  // ---- 双击：节点改字 / 空白处新建节点 ----
+  const onNodeDoubleClick = (e: React.MouseEvent, node: Node): void => {
+    e.stopPropagation()
+    setEditingId(node.id)
+  }
+
+  const onCanvasDoubleClick = (e: React.MouseEvent): void => {
+    const nodeId = findAttr(e, 'data-node-id')
+    if (nodeId) {
+      const node = nodesById.get(nodeId)
+      if (node) onNodeDoubleClick(e, node)
+      return
+    }
+    // 双击连线不应新建节点（旧实现会在连线上凭空生成节点）
+    if (findAttr(e, 'data-edge-id')) return
+    if (connecting) return
+    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
+    const w = toWorld(e.clientX, e.clientY)
+    const node = newNodeFor(kind, w.x, w.y, settings)
+    addNode(node)
+    setSelected([node.id])
+    setEditingId(node.id)
+  }
+
+  const saveEdit = (id: string, label: string): void => {
+    const cur = nodesById.get(id)
+    if (cur && cur.label !== label) updateNode(id, { label })
+    setEditingId(null)
+  }
+
+  // ---- 事件委托：通过 data-node-id / data-edge-id 定位目标 ----
+  const findAttr = (e: React.SyntheticEvent, attr: string): string | null => {
+    const el = (e.target as Element).closest(`[${attr}]`)
+    return el?.getAttribute(attr) ?? null
+  }
+
+  const onCanvasPointerDown = (e: React.PointerEvent): void => {
+    // 指针捕获：拖拽/平移中指针移出画布也不会丢事件（旧实现会中断拖拽）
+    try {
+      ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+    } catch {
+      /* 某些环境不支持捕获，退化为普通事件流 */
+    }
+    const nodeId = findAttr(e, 'data-node-id')
+    if (nodeId) {
+      const node = nodesById.get(nodeId)
+      if (node) {
+        onNodeDown(e, node)
+        return
+      }
+    }
+    const edgeId = findAttr(e, 'data-edge-id')
+    if (edgeId) {
+      if (!connecting) setSelected([edgeId])
+      else onCanvasDown(e)
+      return
+    }
+    onCanvasDown(e)
+  }
+
+  return (
+    <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: CANVAS_BG }}>
+      <svg
+        ref={svgRef}
+        width="100%"
+        height="100%"
+        style={{ display: 'block', cursor: connecting ? 'crosshair' : spaceDown ? 'grab' : 'default' }}
+        onPointerDown={onCanvasPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endGesture}
+        onPointerCancel={endGesture}
+        onDoubleClick={onCanvasDoubleClick}
+      >
+        <defs>
+          <marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">
+            <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={EDGE_COLOR} />
+          </marker>
+          {/* 点状/细网格用一个 pattern 填满视口，替代原先 160 个 <line> 节点 */}
+            {/* 节点投影：属性节点为性能考虑不加 */}
+            <filter id={SHADOW_FILTER_ID} x="-25%" y="-25%" width="150%" height="150%">
+              <feDropShadow dx="0" dy="1.5" stdDeviation="2" floodColor="#0f172a" floodOpacity="0.16" />
+            </filter>
+          <pattern id="grid-pattern" width={GRID_SIZE} height={GRID_SIZE} patternUnits="userSpaceOnUse">
+            <path
+              d={`M ${GRID_SIZE} 0 L 0 0 0 ${GRID_SIZE}`}
+              fill="none"
+              stroke="#e6ecf4"
+              strokeWidth={1}
+            />
+          </pattern>
+        </defs>
+        <rect x={0} y={0} width="100%" height="100%" fill="url(#grid-pattern)" />
+        <g transform={`translate(${tx}, ${ty}) scale(${scale})`}>
+          {/* 连线层 */}
+          {renderEdges.map((edge) => (
+            <EdgeShape
+              key={edge.id}
+              edge={edge}
+              from={nodesById.get(edge.from)!}
+              to={nodesById.get(edge.to)!}
+              settings={settings}
+              selected={selectedSet.has(edge.id)}
+            />
+          ))}
+          {/* 节点层 */}
+          {diagram.nodes.map((node) => (
+            <NodeShape
+              key={node.id}
+              node={node}
+              settings={settings}
+              selected={selectedSet.has(node.id)}
+              editing={editingId === node.id}
+            />
+          ))}
+          {/* 连线模式起点高亮 */}
+          {connectingFrom && nodesById.get(connectingFrom) && (
+            <circle
+              cx={nodesById.get(connectingFrom)!.x + nodesById.get(connectingFrom)!.w / 2}
+              cy={nodesById.get(connectingFrom)!.y + nodesById.get(connectingFrom)!.h / 2}
+              r={6}
+              fill="#1a73e8"
+              opacity={0.7}
+            />
+          )}
+        </g>
+      </svg>
+
+      {/* 双击编辑浮层（DOM 层，需叠加视口变换 tx/ty） */}
+      {editingId && nodesById.get(editingId) && (
+        <InlineEditor
+          node={nodesById.get(editingId)!}
+          scale={scale}
+          tx={tx}
+          ty={ty}
+          onSave={(label) => saveEdit(editingId, label)}
+          onCancel={() => setEditingId(null)}
+        />
+      )}
+
+      {/* 状态提示条 */}
+      {connecting && (
+        <div style={tipStyle}>
+          {connectingFrom === null
+            ? '请点击第一个节点（判断节点将弹出分支选择）'
+            : '请点击目标节点完成连线（点空白处取消）'}
+        </div>
+      )}
+
+      {/* 判断分支弹窗 */}
+      {branchFor && connectingFrom === null && nodesById.get(branchFor) && (
+        <BranchDialog
+          nodeLabel={nodesById.get(branchFor)!.label}
+          onConfirm={(branch) => {
+            // branchFor 为目标节点；源节点记录在 sourceRef
+            const src = sourceRef.current
+            if (src) finishEdge(src, branchFor, branch)
+            setBranchFor(null)
+          }}
+          onCancel={() => setBranchFor(null)}
+        />
+      )}
+
+      {/* 缩放控制 */}
+      <div style={zoomBarStyle}>
+        <button
+          type="button"
+          onClick={() => zoomTo(scale / 1.2)}
+          disabled={scale <= MIN_SCALE + 1e-6}
+          style={zoomBtnStyle}
+          title="缩小"
+        >
+          −
+        </button>
+        <button type="button" onClick={() => zoomTo(1)} style={{ ...zoomBtnStyle, minWidth: 52 }} title="重置为 100%">
+          {Math.round(scale * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={() => zoomTo(scale * 1.2)}
+          disabled={scale >= MAX_SCALE - 1e-6}
+          style={zoomBtnStyle}
+          title="放大"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const zoomBarStyle: React.CSSProperties = {
+  position: 'absolute',
+  right: 12,
+  bottom: 12,
+  display: 'flex',
+  gap: 4,
+  background: 'rgba(255,255,255,0.94)',
+  border: '1px solid #ddd',
+  borderRadius: 6,
+  padding: 3
+}
+
+const zoomBtnStyle: React.CSSProperties = {
+  minWidth: 26,
+  height: 24,
+  border: 'none',
+  borderRadius: 4,
+  background: 'transparent',
+  fontSize: 13,
+  lineHeight: '22px',
+  cursor: 'pointer'
+}
+
+const tipStyle: React.CSSProperties = {
+  position: 'absolute',
+  top: 12,
+  left: '50%',
+  transform: 'translateX(-50%)',
+  background: 'rgba(26,115,232,0.95)',
+  color: '#fff',
+  borderRadius: 20,
+  padding: '6px 16px',
+  fontSize: 13,
+  zIndex: 20
+}

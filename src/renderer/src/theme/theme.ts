@@ -1,0 +1,99 @@
+import type { NodeType } from '../types/diagram'
+
+/**
+ * 统一配色与视觉常量。
+ *
+ * 设计原则（面向论文插图）：
+ * - 中等饱和度、明度较高的填充 + 稍深的同色系描边，黑白打印时仍有层次；
+ * - 同一类型在所有图（E-R / ERD / 结构图 / 用例图 / 流程图）和导出中颜色一致；
+ * - 文字统一深灰蓝（#1f2937），避免纯黑过于生硬。
+ */
+export interface NodeTheme {
+  /** 形状填充色 */
+  fill: string
+  /** 形状描边色（同类深色） */
+  stroke: string
+  /** ERD 表头渐变的起始色（仅 table 使用） */
+  accent: string
+  /** 表头渐变结束色 */
+  accentTo: string
+}
+
+const T = (fill: string, stroke: string, accent = stroke, accentTo = stroke): NodeTheme => ({
+  fill,
+  stroke,
+  accent,
+  accentTo
+})
+
+export const NODE_THEMES: Record<string, NodeTheme> = {
+  entity: T('#e8f1ff', '#2f6feb', '#3b82f6', '#2f6feb'),
+  attribute: T('#fff7e8', '#d68b1f'),
+  relation: T('#e8f7ef', '#2b9a63'),
+  table: T('#ffffff', '#4c6ef5', '#5b7cfa', '#3b5bdb'),
+  role: T('#e8f1ff', '#2f6feb'),
+  usecase: T('#e8f7ef', '#2b9a63'),
+  system: T('#f8fafc', '#94a3b8'),
+  start: T('#e8f7ef', '#2b9a63'),
+  end: T('#e8f7ef', '#2b9a63'),
+  process: T('#e8f1ff', '#2f6feb'),
+  decision: T('#fff7e8', '#d68b1f'),
+  io: T('#f3ecff', '#7c3aed'),
+  exception: T('#fdeceb', '#dc3d43'),
+  text: T('none', 'none')
+}
+
+const FALLBACK = T('#ffffff', '#64748b')
+
+export function nodeTheme(type: NodeType): NodeTheme {
+  return NODE_THEMES[type] ?? FALLBACK
+}
+
+/** 与 erLayout.themeOf 兼容的轻量视图（历史调用点仍在用） */
+export function themeOf(type: NodeType): { fill: string; stroke: string } {
+  const t = nodeTheme(type)
+  return { fill: t.fill, stroke: t.stroke }
+}
+
+/** 节点文字颜色 */
+export const NODE_TEXT_COLOR = '#1f2937'
+/** 次要文字（字段类型、备注等） */
+export const MUTED_TEXT_COLOR = '#64748b'
+/** 普通连线颜色 */
+export const EDGE_COLOR = '#64748b'
+/** 选中态颜色（画布与导出保持一致） */
+export const SELECT_COLOR = '#1a73e8'
+/** 画布背景 */
+export const CANVAS_BG = '#fcfdff'
+/** 节点投影滤镜 id（在 Canvas 的 <defs> 中定义） */
+export const SHADOW_FILTER_ID = 'ds-node-shadow'
+/** 箭头 marker id */
+export const ARROW_ID = 'ds-arrow'
+/** ERD 表格行高亮（斑马纹） */
+export const TABLE_ZEBRA = '#f7f9fc'
+/** PK / FK 小标签配色 */
+export const PK_CHIP = { fill: '#fee2e2', text: '#b91c1c' }
+export const FK_CHIP = { fill: '#dbeafe', text: '#1d4ed8' }
+
+/** 圆角半径（按节点类型） */
+export function cornerRadius(type: NodeType): number {
+  switch (type) {
+    case 'entity':
+    case 'process':
+      return 8
+    case 'table':
+      return 8
+    case 'system':
+      return 14
+    default:
+      return 6
+  }
+}
+
+/**
+ * 是否给该类型加投影。
+ * 属性节点数量最多，拖拽时省略投影可获得更好的帧率。
+ */
+export function useShadow(type: NodeType): boolean {
+  return type !== 'attribute' && type !== 'text'
+}
