@@ -69,9 +69,19 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   const [gestureTick, setGestureTick] = useState(0)
 
   const svgRef = useRef<SVGSVGElement>(null)
-  /** 手势开始时的 SVG 屏幕矩形，避免 pointermove 每帧触发 getBoundingClientRect */
-  const rectRef = useRef<DOMRect | null>(null)
-  const dragState = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null)
+  /**
+   * 节点拖拽状态。
+   * 记录按下瞬间的「指针世界坐标」与「节点世界坐标」，移动时只按位移增量计算，
+   * 不依赖拖动过程中可能变化的节点引用（见 flushPointer 里的说明）。
+   */
+  const dragState = useRef<{
+    id: string
+    startWorldX: number
+    startWorldY: number
+    startNodeX: number
+    startNodeY: number
+    moved: boolean
+  } | null>(null)
   const panState = useRef<{ clientX: number; clientY: number; tx: number; ty: number } | null>(null)
   /** 空白区域左键按下候选（区分“点击取消选择”与“左键拖动平移”） */
   const panCandidate = useRef<{ clientX: number; clientY: number; tx: number; ty: number } | null>(null)
@@ -261,9 +271,19 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     }
   }, [selectedIds, removeItems, setSelected, onConnectingChange, undo, redo])
 
-  // ---- 坐标换算（用缓存的屏幕矩形）----
+  // ---- 坐标换算 ----
+  /**
+   * 指针屏幕坐标 → 画布世界坐标。
+   *
+   * 这里刻意【不】缓存 getBoundingClientRect：手势过程中画布的位置/尺寸可能变化
+   * （例如就地编辑器被关掉、三栏宽度微调），用按下那一刻缓存下来的矩形换算，
+   * 位移就会被放大 —— 实测"编辑器开着时拖另一个节点"会拖出 3 倍距离。
+   * getBoundingClientRect 本身很便宜，且拖拽已被 rAF 节流到每帧一次。
+   */
   const toWorld = useCallback((clientX: number, clientY: number): { x: number; y: number } => {
-    const rect = rectRef.current ?? svgRef.current!.getBoundingClientRect()
+    const el = svgRef.current
+    if (!el) return { x: 0, y: 0 }
+    const rect = el.getBoundingClientRect()
     const v = viewRef.current
     return { x: (clientX - rect.left - v.tx) / v.scale, y: (clientY - rect.top - v.ty) / v.scale }
   }, [])
@@ -277,13 +297,19 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
 
     const drag = dragState.current
     if (drag) {
+      // 用「指针相对按下点的位移」算新位置，而不是「世界坐标 - 节点偏移」。
+      //
+      // 绝对算法要求按下那一刻的 node.x/node.y 与视口参数一直有效；一旦中途
+      // 有一次渲染让这些值读到了别的节点（例如另一个节点正开着就地编辑器，
+      // 失焦保存触发重渲染），偏移量就会算错 —— 节点会在第一次 pointermove
+      // 时"瞬移"几百像素，之后又被算回去，看起来就是"拖一下跳一下、再也拖不动"。
+      // 相对算法只依赖按下点，天然免疫这类干扰。
       const w = toWorld(p.clientX, p.clientY)
-      const nx = w.x - drag.dx
-      const ny = w.y - drag.dy
+      const nx = drag.startNodeX + (w.x - drag.startWorldX)
+      const ny = drag.startNodeY + (w.y - drag.startWorldY)
       if (!drag.moved) {
         // 首次真正移动才写历史：单纯点击不再污染撤销栈
-        const cur = nodesById.get(drag.id)
-        if (cur && Math.hypot(nx - cur.x, ny - cur.y) < DRAG_THRESHOLD) return
+        if (Math.hypot(nx - drag.startNodeX, ny - drag.startNodeY) < DRAG_THRESHOLD) return
         drag.moved = true
         commit()
       }
@@ -305,7 +331,7 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
       setTx(cand.tx + (p.clientX - cand.clientX))
       setTy(cand.ty + (p.clientY - cand.clientY))
     }
-  }, [toWorld, moveNode, commit, nodesById])
+  }, [toWorld, moveNode, commit])
 
   const onPointerMove = (e: React.PointerEvent): void => {
     // 没有进行中的手势时不做任何调度（旧实现每次 hover 都会排一帧 rAF）
@@ -393,11 +419,26 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     }
     // 普通选择 + 拖拽
     setSelected([node.id])
+    // 关掉就地编辑器时顺手让输入框失焦，避免它继续吞掉后续点击
+    if (editingId !== null) {
+      const active = document.activeElement
+      if (active instanceof HTMLTextAreaElement) active.blur()
+    }
     setEditingId(null)
     if (settings.fixedLayout) return
-    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
     const w = toWorld(e.clientX, e.clientY)
-    dragState.current = { id: node.id, dx: w.x - node.x, dy: w.y - node.y, moved: false }
+    // 从 store 里取节点的最新位置（不要用闭包里的 node 对象：它可能来自上一次渲染）
+    const fresh = useDiagramStore.getState().diagrams[kind]?.nodes.find((n) => n.id === node.id)
+    const baseX = fresh?.x ?? node.x
+    const baseY = fresh?.y ?? node.y
+    dragState.current = {
+      id: node.id,
+      startWorldX: w.x,
+      startWorldY: w.y,
+      startNodeX: baseX,
+      startNodeY: baseY,
+      moved: false
+    }
     // 拖拽快路径的锚点：记下当前节点/边集合，帧内只重算与它相连的边
     dragAnchorRef.current = { id: node.id, nodes: diagram.nodes, edges: diagram.edges }
   }
@@ -415,7 +456,6 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   }
 
   const startPan = (e: React.PointerEvent): void => {
-    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
     const v = viewRef.current
     panCandidate.current = null
     dragState.current = null
@@ -435,7 +475,6 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     }
     if (e.button !== 0) return
     const v = viewRef.current
-    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
     panCandidate.current = { clientX: e.clientX, clientY: e.clientY, tx: v.tx, ty: v.ty }
     setEditingId(null)
   }
@@ -456,7 +495,6 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     // 双击连线不应新建节点（旧实现会在连线上凭空生成节点）
     if (findAttr(e, 'data-edge-id')) return
     if (connecting) return
-    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null
     const w = toWorld(e.clientX, e.clientY)
     const node = newNodeFor(kind, w.x, w.y, settings)
     addNode(node)
@@ -477,6 +515,10 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   }
 
   const onCanvasPointerDown = (e: React.PointerEvent): void => {
+    // 阻止浏览器默认行为，否则在 SVG 上拖拽会退化成原生 HTML5 拖拽/文本选择：
+    // 光标变成"禁止"、拖出半透明虚影、松手回弹，自定义拖拽完全失效。
+    // （Chromium 把 SVG 文本视为可拖内容，光靠 CSS 的 user-select 挡不住。）
+    e.preventDefault()
     // 指针捕获：拖拽/平移中指针移出画布也不会丢事件（旧实现会中断拖拽）
     try {
       ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
@@ -500,6 +542,16 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     onCanvasDown(e)
   }
 
+  /**
+   * 彻底关掉画布上的原生拖拽。
+   * 只要 dragstart 没被取消，Chromium 就会接管这次手势 —— 用户看到的就是
+   * "拖一个节点还行，再拖另一个就出现禁止光标 + 虚影 + 回弹"。
+   */
+  const onDragStart = (e: React.DragEvent): void => {
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: CANVAS_BG }}>
       <svg
@@ -512,6 +564,7 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
         onPointerUp={endGesture}
         onPointerCancel={endGesture}
         onDoubleClick={onCanvasDoubleClick}
+        onDragStart={onDragStart}
       >
         <defs>
           <marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">

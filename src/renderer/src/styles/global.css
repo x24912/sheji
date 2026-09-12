@@ -26,3 +26,22 @@ textarea,
 select {
   font-family: inherit;
 }
+
+/*
+ * 画布上的 SVG 必须禁掉浏览器原生的拖拽与文本选择。
+ * Chromium 会把 SVG 里的 <text> 当成可拖动内容：一旦被接管，
+ * 手势就变成"禁止光标 + 半透明虚影 + 松手回弹"，节点再也拖不动。
+ * 组件里已用 onDragStart/onSelectStart 兜底，这里再补一层样式保险。
+ */
+svg {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+svg text {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
