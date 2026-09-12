@@ -16,6 +16,7 @@ import { generateErd } from '../src/renderer/src/generators/erdGenerator'
 import { generateStructure } from '../src/renderer/src/generators/structureGenerator'
 import { useDiagramStore } from '../src/renderer/src/store/useDiagramStore'
 import {
+  AUTOSAVE_INTERVAL,
   clearAutoSave,
   formatSavedAt,
   hasContent,
@@ -303,5 +304,33 @@ describe('自动保存与崩溃恢复', () => {
     expect(formatSavedAt(Date.now())).toBe('刚刚')
     expect(formatSavedAt(Date.now() - 5 * 60_000)).toBe('5 分钟前')
     expect(formatSavedAt(0)).toBe('未知时间')
+  })
+
+  it('自动保存是节流而不是防抖：连续编辑也会按时落盘', async () => {
+    // 防抖写法下"每次修改都重置计时器"，连续拖拽会让它永远不落盘 ——
+    // 而崩溃恰恰发生在编辑过程中，所以这里锁住"窗口一到就写"的行为。
+    clearAutoSave()
+    const { tables } = parseSql(SQL)
+    const rel = mergeRelationships(tables, '', { autoInfer: true })
+    const makeDiagram = () =>
+      generateErTotal({
+        tables,
+        relationships: rel.relationships,
+        settings: DEFAULT_SETTINGS
+      })
+
+    // 连续改 5 次，每次间隔远小于 AUTOSAVE_INTERVAL
+    for (let i = 0; i < 5; i++) {
+      useDiagramStore.getState().replaceDiagram(makeDiagram())
+      await new Promise((r) => setTimeout(r, 30))
+    }
+    // 还没到窗口，不应该已经写盘（证明不是"每次变化都写"）
+    expect(readAutoSave()).toBeNull()
+
+    // 等过窗口，应当自动落盘
+    await new Promise((r) => setTimeout(r, AUTOSAVE_INTERVAL + 400))
+    const snap = readAutoSave()
+    expect(snap, '节流窗口到期后应自动落盘').not.toBeNull()
+    expect(snap!.diagrams.erTotal.nodes.length).toBeGreaterThan(0)
   })
 })

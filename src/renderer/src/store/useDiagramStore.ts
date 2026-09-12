@@ -390,11 +390,25 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
  * ------------------------------------------------------------------ */
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
 let lastSavedDiagrams: unknown = null
+/** 节流窗口的起点；null 表示当前没有待处理的保存 */
+let autoSaveDueAt: number | null = null
 
+/**
+ * 节流调度自动保存。
+ *
+ * 这里刻意【不】用"每次变化都重置计时器"的防抖写法：连续编辑（拖拽、连续输入）
+ * 会让计时器一直重置，等于永远不落盘，而崩溃恰恰发生在编辑过程中。
+ * 改成节流后，第一次变化起最多 AUTOSAVE_INTERVAL 毫秒内必定写一次盘。
+ */
 function scheduleAutoSave(get: () => DiagramStore, set: (p: Partial<DiagramStore>) => void): void {
-  if (autoSaveTimer !== null) return
+  const now = Date.now()
+  if (autoSaveDueAt !== null && now < autoSaveDueAt) return // 窗口内已排期，等它触发
+  autoSaveDueAt = now + AUTOSAVE_INTERVAL
+  const wait = Math.max(0, autoSaveDueAt - now)
+  if (autoSaveTimer !== null) clearTimeout(autoSaveTimer)
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = null
+    autoSaveDueAt = null
     const s = get()
     if (s.diagrams === lastSavedDiagrams) return
     const ok = writeAutoSave(s.diagrams, s.activeKind)
@@ -402,7 +416,7 @@ function scheduleAutoSave(get: () => DiagramStore, set: (p: Partial<DiagramStore
       lastSavedDiagrams = s.diagrams
       set({ lastAutoSaveAt: Date.now() })
     }
-  }, AUTOSAVE_INTERVAL)
+  }, wait)
 }
 
 useDiagramStore.subscribe((s, prev) => {
@@ -413,9 +427,19 @@ useDiagramStore.subscribe((s, prev) => {
   )
 })
 
+/** 关掉已排期的自动保存（立即落盘或标记已保存时调用，避免重复写） */
+function cancelScheduled(): void {
+  if (autoSaveTimer !== null) {
+    clearTimeout(autoSaveTimer)
+    autoSaveTimer = null
+  }
+  autoSaveDueAt = null
+}
+
 /** 立即落盘（切换图类型、关闭窗口前调用），返回是否成功 */
 export function flushAutoSave(): boolean {
   const s = useDiagramStore.getState()
+  cancelScheduled()
   if (s.diagrams === lastSavedDiagrams) return true
   const ok = writeAutoSave(s.diagrams, s.activeKind)
   if (ok) {
@@ -427,6 +451,7 @@ export function flushAutoSave(): boolean {
 
 /** 标记当前内容已保存（打开项目/恢复快照后调用，避免立刻重复写一份） */
 export function markAutoSaved(): void {
+  cancelScheduled()
   lastSavedDiagrams = useDiagramStore.getState().diagrams
 }
 

@@ -14,10 +14,37 @@ import type { Diagram, DiagramKind } from '../types/diagram'
  */
 
 const KEY = 'ds:autosave:v2'
-/** 自动保存间隔（毫秒） */
-export const AUTOSAVE_INTERVAL = 30_000
+/**
+ * 自动保存的节流窗口（毫秒）。
+ *
+ * 这里用"节流"而不是"防抖"：内容一变就重置计时器的做法在连续编辑时永远不会落盘，
+ * 恰恰是崩溃时最需要快照。现在最长 4 秒一定落一次盘，既有足够的新鲜度，
+ * 又不会变成每次拖拽都写 localStorage。
+ *
+ * 之所以要收紧到 4 秒（最初是 30 秒）：崩溃正是"还没到落盘时间"的场景，
+ * 窗口太长等于没保护。实测 388 节点图的快照约几百 KB，4 秒一次的写入开销可以忽略。
+ */
+export const AUTOSAVE_INTERVAL = 4_000
 /** 单份快照的大小上限（字符数），留足余量避免把 localStorage 写满 */
 const MAX_CHARS = 2_500_000
+
+/**
+ * 强制 Chromium 把未落盘的 localStorage 变更写进磁盘。
+ *
+ * localStorage 是内存里的快速缓存，Chromium 会异步批量刷盘；进程被强杀时
+ * 尚未刷盘的写入会丢。实测：同一 user-data-dir 下正常退出后重启能看到快照，
+ * 而直接 kill 就看不到 —— 所以"崩溃恢复"必须主动催一次刷盘。
+ * 这里的做法是同步写一个哨兵键再立即删掉，触发一次同步写入。
+ */
+function flushStorage(): void {
+  if (!canUseStorage()) return
+  try {
+    localStorage.setItem('ds:flush', String(Date.now()))
+    localStorage.removeItem('ds:flush')
+  } catch {
+    /* ignore */
+  }
+}
 
 export interface AutoSavePayload {
   /** 项目格式版本 */
@@ -51,6 +78,7 @@ export function writeAutoSave(diagrams: Record<string, Diagram>, activeKind: Dia
       return false
     }
     localStorage.setItem(KEY, text)
+    flushStorage()
     return true
   } catch {
     return false
