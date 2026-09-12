@@ -5,6 +5,7 @@ import type { DiagramKind, DiagramSettings, Edge, EdgeDirection, Node } from '..
 import { MAX_SCALE, MIN_SCALE, clampScale, computeFitViewport, zoomAt } from '../../utils/viewport'
 import { edgeRouteFor, placeEdgeLabels, type Pt } from '../../utils/geom'
 import { CANVAS_BG, EDGE_COLOR, SHADOW_FILTER_ID } from '../../theme/theme'
+import { nodeHitBox } from '../../theme/shapeRegistry'
 import BranchDialog from './BranchDialog'
 import EdgeShape, { type LabelBox } from './EdgeShape'
 import InlineEditor from './InlineEditor'
@@ -518,22 +519,29 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
    *
    * 为什么不能只看事件 target：Chromium 合成 dblclick 时，如果两次点击之间 DOM
    * 发生过变化（例如就地编辑器被卸载、或上一步刚新建过节点），target 可能回退成
-   * <svg> 根元素。此时"按 target 找 data-node-id"会得到 null，于是被误判成
-   * "双击空白"，在用户明明点着某个标签时又新建了一个节点
-   * —— 这正是用户反馈的"在我点的标签上又新增了一个节点"。
-   * 用坐标兜底后，判定只取决于几何，不再依赖事件目标。
+   * <svg> 根元素甚至背景网格 rect。此时"按 target 找 data-node-id"会得到 null，
+   * 于是被误判成"双击空白"，在用户明明点着某个标签时又新建了一个节点。
+   *
+   * 另外命中范围要用 nodeHitBox 而非节点矩形：角色名、系统标题这类文字是画在
+   * 矩形之外的（角色名画在小人下方），只按矩形判定会漏掉它们 —— 用户双击角色名
+   * 以为在改角色，实际点到矩形外的空白，于是又新建了一个节点。
    */
   const nodeAtPoint = useCallback(
     (clientX: number, clientY: number): Node | null => {
       const p = toWorld(clientX, clientY)
       // 与渲染顺序相反（后画的在上面），先命中上层节点
+      let found: Node | null = null
       for (let i = diagram.nodes.length - 1; i >= 0; i--) {
         const n = diagram.nodes[i]
-        if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return n
+        const box = nodeHitBox(n, settings.fontSize)
+        if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) {
+          found = n
+          break
+        }
       }
-      return null
+      return found
     },
-    [diagram.nodes, toWorld]
+    [diagram.nodes, toWorld, settings.fontSize]
   )
 
   const onCanvasDoubleClick = (e: React.MouseEvent): void => {

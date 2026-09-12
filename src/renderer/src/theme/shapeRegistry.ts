@@ -250,6 +250,36 @@ export function needsBaselineShift(type: NodeType): boolean {
   return labelLayout(type, { x: 0, y: 0, w: 100, h: 50 }, 13).anchor === 'middle'
 }
 
+/**
+ * 文字是否画在节点矩形【之外】。
+ *
+ * 角色的名字画在小人下方（y + h + 14），系统标题虽在框内但贴着左上角。
+ * 这些文字在"按节点矩形做命中判定"时会被漏掉 —— 用户双击角色名以为在改角色，
+ * 实际点到了矩形外的空白，于是又新建了一个节点。
+ */
+export function labelOutsideBox(type: NodeType): boolean {
+  return shapeSpec(type).kind === 'stickman'
+}
+
+/**
+ * 节点的"可点击范围"（世界坐标矩形），包含画在矩形外的文字。
+ *
+ * 命中判定统一走这里，画布与测试不会各算一套。
+ */
+export function nodeHitBox(node: { type: NodeType; x: number; y: number; w: number; h: number; label: string }, fontSize = 13): Box {
+  const box: Box = { x: node.x, y: node.y, w: node.w, h: node.h }
+  if (!labelOutsideBox(node.type)) return box
+  // 角色名画在下方：按字体大小估一行文字的高度与宽度，并入可点击范围
+  const lay = labelLayout(node.type, box, fontSize)
+  const textW = Math.max(node.w, node.label.length * fontSize)
+  const pad = 4
+  const left = Math.min(box.x, lay.cx - textW / 2 - pad)
+  const top = box.y
+  const right = Math.max(box.x + box.w, lay.cx + textW / 2 + pad)
+  const bottom = Math.max(box.y + box.h, lay.cy + fontSize * 0.8 + pad)
+  return { x: left, y: top, w: right - left, h: bottom - top }
+}
+
 /** 属性节点的文字比正文小一号 */
 export function labelFontDelta(type: NodeType): number {
   return type === 'attribute' ? -1 : 0

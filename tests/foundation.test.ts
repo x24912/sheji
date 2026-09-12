@@ -23,7 +23,7 @@ import {
   readAutoSave,
   writeAutoSave
 } from '../src/renderer/src/store/autoSave'
-import { shapeSpec, diamondPoints, labelLayout, parallelogramPoints, pentagonPoints, stickmanParts } from '../src/renderer/src/theme/shapeRegistry'
+import { shapeSpec, diamondPoints, labelLayout, parallelogramPoints, pentagonPoints, stickmanParts, nodeHitBox } from '../src/renderer/src/theme/shapeRegistry'
 import { diagramToSvg } from '../src/renderer/src/export/svgExport'
 import type { NodeType } from '../src/renderer/src/types/diagram'
 
@@ -380,5 +380,27 @@ describe('双击语义：落在节点范围内就改那一个，只有真正空�
   it('边界点算命中（闭区间，避免边缘点判成空白）', () => {
     expect(hit(boxes, 0, 0)).toBe(boxes[0])
     expect(hit(boxes, 100, 50)).toBe(boxes[0])
+  })
+
+  it('角色的名字画在小人下方：可点击范围必须包含那行文字', () => {
+    // 回归：只按节点矩形判定时，双击"角色名"会落到矩形外的空白，
+    // 于是又新建了一个节点（用户反馈的"在标签上又加了一个节点"）。
+    const role = { type: 'role' as const, x: 0, y: 0, w: 76, h: 84, label: '普通用户' }
+    const box = nodeHitBox(role, 13)
+    // 名字的基线在 y + h + 14 附近，必须被框进去
+    expect(box.y + box.h).toBeGreaterThan(84 + 14)
+    expect(box.x).toBeLessThanOrEqual(0)
+    expect(box.x + box.w).toBeGreaterThanOrEqual(76)
+  })
+
+  it('普通矩形的可点击范围就等于它的矩形', () => {
+    const entity = { type: 'entity' as const, x: 10, y: 20, w: 100, h: 50, label: 'users' }
+    expect(nodeHitBox(entity, 13)).toEqual({ x: 10, y: 20, w: 100, h: 50 })
+  })
+
+  it('角色名很宽时，可点击范围跟着变宽', () => {
+    const short = nodeHitBox({ type: 'role' as const, x: 0, y: 0, w: 76, h: 84, label: '甲' }, 13)
+    const long = nodeHitBox({ type: 'role' as const, x: 0, y: 0, w: 76, h: 84, label: '超级管理员角色名' }, 13)
+    expect(long.w).toBeGreaterThan(short.w)
   })
 })
