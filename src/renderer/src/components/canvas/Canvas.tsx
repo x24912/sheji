@@ -96,6 +96,15 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   /** 最新视口参数（供手势回调读取，避免闭包过期） */
   const viewRef = useRef({ scale, tx, ty })
   viewRef.current = { scale, tx, ty }
+  // 诊断用：把视口参数挂到 window，便于自动化脚本读取真实状态
+  // （排查"图形被推到屏幕外"这类问题时，光看 DOM transform 无法区分
+  //  是 state 本来就错还是渲染时被写坏）
+  ;(window as unknown as Record<string, unknown>).__dsViewport = {
+    scale,
+    tx,
+    ty,
+    nodeX0: diagram.nodes[0]?.x ?? null
+  }
 
   const kind = diagram.kind
   const settings = diagram.settings

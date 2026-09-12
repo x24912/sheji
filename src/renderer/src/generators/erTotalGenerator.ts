@@ -215,11 +215,21 @@ export function generateErTotal(input: ErGenInput): Diagram {
     const fanOuter = fanReach(maxAttrCount)
     // 扇形在最外层的切向宽度；环上相邻实体中心距 2R·sin(π/n) 要容得下两家扇形
     const fanWidth = showAttr ? usable * fanOuter + settings.attrW : maxW
-    const ringR = Math.round(
-      Math.max((fanWidth + 40) / (2 * Math.sin(Math.PI / n)), maxH / 2 + 30, 130)
-    )
-    const cx = ringR + fanOuter / 2 + 60
-    const cy = ringR + fanOuter / 2 + 60
+    /**
+     * 环半径。
+     *
+     * 单表（n === 1）必须单独处理：`Math.sin(Math.PI / 1)` 在浮点下不是 0 而是
+     * 约 1.2e-16，直接拿它做除数会把半径放大到 1e18 量级，实体坐标随之变成天文数字
+     * —— 图形被推到屏幕外、双击也点不到（实测 nodeX0 = 2.5e18）。
+     * 只有一个实体时本来就不需要"环"，半径取 0、实体居中即可。
+     */
+    const ringR =
+      n <= 1
+        ? 0
+        : Math.round(Math.max((fanWidth + 40) / (2 * Math.sin(Math.PI / n)), maxH / 2 + 30, 130))
+    // 单实体时 ringR=0，留出足够边距让扇形（属性）完整落在画布内
+    const cx = Math.max(ringR, fanOuter) + fanOuter / 2 + 60
+    const cy = Math.max(ringR, fanOuter) + fanOuter / 2 + 60
     ringCenter = { x: cx, y: cy }
     entityNodes.forEach((e, i) => {
       const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n
