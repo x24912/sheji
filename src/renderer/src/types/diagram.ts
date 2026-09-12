@@ -44,6 +44,16 @@ export interface Node {
   data?: NodeData
   /** 布局锁（固定布局模式） */
   fixed?: boolean
+  /**
+   * 稳定业务标识（P0 地基）。
+   *
+   * 生成器给每个节点一个跨次生成不变的 key，例如：
+   *   table:users / field:users.id / relation:users-orders / tree:模块一/1
+   * "重新生成不丢手工修改"正是靠它做增量合并：按 key 认领旧节点，
+   * 只更新变化的内容，位置与手工改动保留。手工新建的节点没有 key，
+   * 合并时一律当作"用户自己的东西"保留下来。
+   */
+  sourceKey?: string
 }
 
 export type EdgeDirection = 'auto' | 'top' | 'right' | 'bottom' | 'left'
@@ -62,6 +72,8 @@ export interface Edge {
   points?: Array<{ x: number; y: number }>
   branch?: string
   dashed?: boolean
+  /** 稳定业务标识，语义同 Node.sourceKey */
+  sourceKey?: string
 }
 
 export type DiagramKind =

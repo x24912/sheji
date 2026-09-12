@@ -9,6 +9,14 @@ import BranchDialog from './BranchDialog'
 import EdgeShape, { type LabelBox } from './EdgeShape'
 import InlineEditor from './InlineEditor'
 import NodeShape from './NodeShape'
+import {
+  IDLE,
+  isGestureActive,
+  reduceGesture,
+  type GestureEffects,
+  type GestureEvent,
+  type GestureState
+} from './gesture'
 
 interface CanvasProps {
   connectDirs: { from: EdgeDirection; to: EdgeDirection }
@@ -19,8 +27,6 @@ interface CanvasProps {
 }
 
 const GRID_SIZE = 24
-/** 判定“开始拖动”的屏幕像素阈值，低于此值视为单击（不写历史） */
-const DRAG_THRESHOLD = 0.5
 
 /** 双击空白处新建节点的默认形状（按当前图类型给合理默认值） */
 function newNodeFor(kind: DiagramKind, x: number, y: number, s: DiagramSettings): Node {
@@ -67,24 +73,19 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   const [spaceDown, setSpaceDown] = useState(false)
   /** 手势结束后 +1，用于强制刷新连线/标签的 memo（节点引用本身没变） */
   const [gestureTick, setGestureTick] = useState(0)
+  /** 右键菜单：{ 节点id, 屏幕坐标 }；右键是"编辑文字"最直观的入口 */
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
 
   const svgRef = useRef<SVGSVGElement>(null)
+  /** 画布容器：用于在 document 捕获阶段拦截落在画布内的原生拖拽 */
+  const containerRef = useRef<HTMLDivElement>(null)
   /**
-   * 节点拖拽状态。
-   * 记录按下瞬间的「指针世界坐标」与「节点世界坐标」，移动时只按位移增量计算，
-   * 不依赖拖动过程中可能变化的节点引用（见 flushPointer 里的说明）。
+   * 手势状态机（P0 地基）。
+   * 取代过去散落的 dragState / panState / panCandidate 三个 ref ——
+   * 那时"当前处于什么状态"只能靠"哪个 ref 非空"推断，非法迁移无人拦截，
+   * 出问题也无从排查。现在状态是显式枚举，迁移是纯函数（见 gesture.ts）。
    */
-  const dragState = useRef<{
-    id: string
-    startWorldX: number
-    startWorldY: number
-    startNodeX: number
-    startNodeY: number
-    moved: boolean
-  } | null>(null)
-  const panState = useRef<{ clientX: number; clientY: number; tx: number; ty: number } | null>(null)
-  /** 空白区域左键按下候选（区分“点击取消选择”与“左键拖动平移”） */
-  const panCandidate = useRef<{ clientX: number; clientY: number; tx: number; ty: number } | null>(null)
+  const gestureRef = useRef<GestureState>(IDLE)
   /** 判断节点连线：记录源节点（分支弹窗确认时使用） */
   const sourceRef = useRef<string | null>(null)
   /** rAF 节流：合并同一帧内的多次 pointermove，只写一次 store */
@@ -288,78 +289,90 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     return { x: (clientX - rect.left - v.tx) / v.scale, y: (clientY - rect.top - v.ty) / v.scale }
   }, [])
 
+  /** 执行状态机给出的副作用（状态机本身不碰 store / DOM） */
+  const applyEffects = useCallback(
+    (fx: GestureEffects): void => {
+      if (fx.select) setSelected(fx.select)
+      if (fx.clearSelection) setSelected([])
+      if (fx.commitHistory) commit()
+      if (fx.moveNode) moveNode(fx.moveNode.id, fx.moveNode.x, fx.moveNode.y)
+      if (fx.panTo) {
+        setTx(fx.panTo.tx)
+        setTy(fx.panTo.ty)
+      }
+    },
+    [setSelected, commit, moveNode]
+  )
+
+  /** 把事件交给状态机，并把产生的一侧效果落到 store / state 上 */
+  const dispatchGesture = useCallback(
+    (event: GestureEvent): void => {
+      const { state, effects } = reduceGesture(gestureRef.current, event)
+      gestureRef.current = state
+      applyEffects(effects)
+    },
+    [applyEffects]
+  )
+
   // ---- 指针移动的合并刷新（同一帧只写一次 store / state）----
   const flushPointer = useCallback((): void => {
     rafRef.current = null
     const p = pendingRef.current
     if (!p) return
     pendingRef.current = null
-
-    const drag = dragState.current
-    if (drag) {
-      // 用「指针相对按下点的位移」算新位置，而不是「世界坐标 - 节点偏移」。
-      //
-      // 绝对算法要求按下那一刻的 node.x/node.y 与视口参数一直有效；一旦中途
-      // 有一次渲染让这些值读到了别的节点（例如另一个节点正开着就地编辑器，
-      // 失焦保存触发重渲染），偏移量就会算错 —— 节点会在第一次 pointermove
-      // 时"瞬移"几百像素，之后又被算回去，看起来就是"拖一下跳一下、再也拖不动"。
-      // 相对算法只依赖按下点，天然免疫这类干扰。
-      const w = toWorld(p.clientX, p.clientY)
-      const nx = drag.startNodeX + (w.x - drag.startWorldX)
-      const ny = drag.startNodeY + (w.y - drag.startWorldY)
-      if (!drag.moved) {
-        // 首次真正移动才写历史：单纯点击不再污染撤销栈
-        if (Math.hypot(nx - drag.startNodeX, ny - drag.startNodeY) < DRAG_THRESHOLD) return
-        drag.moved = true
-        commit()
-      }
-      moveNode(drag.id, nx, ny)
-      return
-    }
-
-    const pan = panState.current
-    if (pan) {
-      setTx(pan.tx + (p.clientX - pan.clientX))
-      setTy(pan.ty + (p.clientY - pan.clientY))
-      return
-    }
-
-    const cand = panCandidate.current
-    if (cand && Math.hypot(p.clientX - cand.clientX, p.clientY - cand.clientY) > 4) {
-      panState.current = { clientX: cand.clientX, clientY: cand.clientY, tx: cand.tx, ty: cand.ty }
-      panCandidate.current = null
-      setTx(cand.tx + (p.clientX - cand.clientX))
-      setTy(cand.ty + (p.clientY - cand.clientY))
-    }
-  }, [toWorld, moveNode, commit])
+    // 位移算法完全交给状态机：它用"按下点的世界坐标 + 增量"计算，
+    // 不依赖拖动过程中可能变化的节点引用（见 gesture.ts 的说明）。
+    dispatchGesture({
+      type: 'pointerMove',
+      pointer: { clientX: p.clientX, clientY: p.clientY, button: 0, pointerId: gestureRef.current.pointerId ?? -1 },
+      scale: viewRef.current.scale
+    })
+  }, [dispatchGesture])
 
   const onPointerMove = (e: React.PointerEvent): void => {
     // 没有进行中的手势时不做任何调度（旧实现每次 hover 都会排一帧 rAF）
-    if (!dragState.current && !panState.current && !panCandidate.current) return
+    if (!isGestureActive(gestureRef.current)) return
     pendingRef.current = { clientX: e.clientX, clientY: e.clientY }
     if (rafRef.current === null) rafRef.current = requestAnimationFrame(flushPointer)
   }
 
-  const endGesture = (): void => {
+  const endGesture = (e?: React.PointerEvent): void => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current)
       rafRef.current = null
       flushPointer()
     }
-    // 空白点击（未拖动）：取消选择
-    if (panCandidate.current) {
-      setSelected([])
-      panCandidate.current = null
-    }
+    const wasDragging = gestureRef.current.phase === 'dragging'
+    dispatchGesture({
+      type: 'pointerUp',
+      pointer: {
+        clientX: e?.clientX ?? 0,
+        clientY: e?.clientY ?? 0,
+        button: 0,
+        pointerId: gestureRef.current.pointerId ?? -1
+      }
+    })
     // 手势结束：解除快路径，让连线与标签做一次完整重排
-    if (dragAnchorRef.current) {
+    if (wasDragging && dragAnchorRef.current) {
       dragAnchorRef.current = null
       // 触发一次重算（nodes 引用没变，用 setState 强制刷新 memo）
       setGestureTick((v) => v + 1)
+    } else {
+      dragAnchorRef.current = null
     }
-    dragState.current = null
-    panState.current = null
   }
+
+  // 窗口失焦 / 指针被系统抢走时必须回到 idle，
+  // 否则会"卡在拖动中"——之后所有点击都被当成继续拖动，看起来就是再也拖不动了。
+  useEffect(() => {
+    const reset = (): void => {
+      if (!isGestureActive(gestureRef.current)) return
+      dispatchGesture({ type: 'blur' })
+      dragAnchorRef.current = null
+    }
+    window.addEventListener('blur', reset)
+    return () => window.removeEventListener('blur', reset)
+  }, [dispatchGesture])
 
   useEffect(() => {
     return () => {
@@ -394,7 +407,15 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     e.stopPropagation()
     // 空格 / 中键：无论在节点还是空白处，都进入平移
     if (e.button === 1 || spaceRef.current) {
-      startPan(e)
+      dispatchGesture({
+        type: 'pointerDown',
+        pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+        node: null,
+        scale: viewRef.current.scale,
+        tx: viewRef.current.tx,
+        ty: viewRef.current.ty,
+        forcePan: true
+      })
       return
     }
     if (e.button !== 0) return
@@ -417,28 +438,29 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
       }
       return
     }
-    // 普通选择 + 拖拽
-    setSelected([node.id])
+    // 普通选择 + 拖拽：交给状态机（pendingDrag → dragging）
     // 关掉就地编辑器时顺手让输入框失焦，避免它继续吞掉后续点击
     if (editingId !== null) {
       const active = document.activeElement
       if (active instanceof HTMLTextAreaElement) active.blur()
     }
     setEditingId(null)
-    if (settings.fixedLayout) return
-    const w = toWorld(e.clientX, e.clientY)
-    // 从 store 里取节点的最新位置（不要用闭包里的 node 对象：它可能来自上一次渲染）
-    const fresh = useDiagramStore.getState().diagrams[kind]?.nodes.find((n) => n.id === node.id)
-    const baseX = fresh?.x ?? node.x
-    const baseY = fresh?.y ?? node.y
-    dragState.current = {
-      id: node.id,
-      startWorldX: w.x,
-      startWorldY: w.y,
-      startNodeX: baseX,
-      startNodeY: baseY,
-      moved: false
+    if (settings.fixedLayout) {
+      // 固定布局：只选中，不进入拖拽
+      setSelected([node.id])
+      return
     }
+    // 从 store 取节点最新位置（闭包里的 node 可能来自上一次渲染）
+    const fresh = useDiagramStore.getState().diagrams[kind]?.nodes.find((n) => n.id === node.id)
+    dispatchGesture({
+      type: 'pointerDown',
+      pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+      node: { id: node.id, x: fresh?.x ?? node.x, y: fresh?.y ?? node.y },
+      scale: viewRef.current.scale,
+      tx: viewRef.current.tx,
+      ty: viewRef.current.ty,
+      forcePan: false
+    })
     // 拖拽快路径的锚点：记下当前节点/边集合，帧内只重算与它相连的边
     dragAnchorRef.current = { id: node.id, nodes: diagram.nodes, edges: diagram.edges }
   }
@@ -455,13 +477,6 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     addEdge(edge)
   }
 
-  const startPan = (e: React.PointerEvent): void => {
-    const v = viewRef.current
-    panCandidate.current = null
-    dragState.current = null
-    panState.current = { clientX: e.clientX, clientY: e.clientY, tx: v.tx, ty: v.ty }
-  }
-
   // ---- 画布空白 pointerdown ----
   const onCanvasDown = (e: React.PointerEvent): void => {
     if (connecting) {
@@ -469,14 +484,18 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
       onConnectingChange(false)
       return
     }
-    if (spaceRef.current || e.button === 1) {
-      startPan(e)
-      return
-    }
-    if (e.button !== 0) return
-    const v = viewRef.current
-    panCandidate.current = { clientX: e.clientX, clientY: e.clientY, tx: v.tx, ty: v.ty }
+    if (e.button !== 0 && e.button !== 1) return
     setEditingId(null)
+    dispatchGesture({
+      type: 'pointerDown',
+      pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+      node: null,
+      scale: viewRef.current.scale,
+      tx: viewRef.current.tx,
+      ty: viewRef.current.ty,
+      // 空格/中键 → 直接进入平移
+      forcePan: spaceRef.current || e.button === 1
+    })
   }
 
   // ---- 双击：节点改字 / 空白处新建节点 ----
@@ -503,7 +522,7 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   }
 
   const saveEdit = (id: string, label: string): void => {
-    const cur = nodesById.get(id)
+    const cur = useDiagramStore.getState().diagrams[kind]?.nodes.find((n) => n.id === id)
     if (cur && cur.label !== label) updateNode(id, { label })
     setEditingId(null)
   }
@@ -512,6 +531,20 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   const findAttr = (e: React.SyntheticEvent, attr: string): string | null => {
     const el = (e.target as Element).closest(`[${attr}]`)
     return el?.getAttribute(attr) ?? null
+  }
+
+  /**
+   * 右键菜单：把"编辑文字"做成显式入口。
+   * 双击在图形上就能改字，但双击这个交互不好发现，右键菜单能让功能可见。
+   */
+  const onContextMenu = (e: React.MouseEvent): void => {
+    const nodeId = findAttr(e, 'data-node-id')
+    if (!nodeId) {
+      setMenu(null)
+      return
+    }
+    e.preventDefault()
+    setMenu({ id: nodeId, x: e.clientX, y: e.clientY })
   }
 
   const onCanvasPointerDown = (e: React.PointerEvent): void => {
@@ -543,17 +576,48 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
   }
 
   /**
-   * 彻底关掉画布上的原生拖拽。
-   * 只要 dragstart 没被取消，Chromium 就会接管这次手势 —— 用户看到的就是
-   * "拖一个节点还行，再拖另一个就出现禁止光标 + 虚影 + 回弹"。
+   * 彻底关掉画布上的原生拖拽（HTML5 Drag & Drop）。
+   *
+   * 只要 dragstart 没被取消，Chromium 就接管这次手势 —— 用户看到的就是
+   * "禁止光标 + 半透明虚影 + 松手回弹"，节点根本拖不动。
+   *
+   * 这里做【五层】防护，任何单独一层在某些 Chromium 版本/元素类型上失效都不影响结果：
+   *   ① document 捕获阶段拦截（下面这个 effect）—— 最硬的一层：
+   *      在事件到达任何目标之前就 preventDefault，SVG 是否冒泡都不影响；
+   *   ② data-draggable="false" —— 声明式标记，便于排查与测试；
+   *   ③ SVG 上的 onDragStart —— React 合成事件兜底；
+   *   ④ 每个图形元素渲染时带 draggable="false"；
+   *   ⑤ global.css 的 -webkit-user-drag:none —— 从源头让元素不可拖。
    */
+  useEffect(() => {
+    const block = (e: Event): void => {
+      const root = containerRef.current
+      if (!root) return
+      const t = e.target
+      if (t instanceof Node && root.contains(t)) e.preventDefault()
+    }
+    const events = ['dragstart', 'drag', 'dragend', 'dragenter', 'dragover', 'drop', 'selectstart'] as const
+    for (const name of events) {
+      document.addEventListener(name, block, true)
+    }
+    return () => {
+      for (const name of events) {
+        document.removeEventListener(name, block, true)
+      }
+    }
+  }, [])
+
   const onDragStart = (e: React.DragEvent): void => {
     e.preventDefault()
     e.stopPropagation()
   }
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: CANVAS_BG }}>
+    <div
+      ref={containerRef}
+      data-draggable="false"
+      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: CANVAS_BG }}
+    >
       <svg
         ref={svgRef}
         width="100%"
@@ -565,6 +629,7 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
         onPointerCancel={endGesture}
         onDoubleClick={onCanvasDoubleClick}
         onDragStart={onDragStart}
+        onContextMenu={onContextMenu}
       >
         <defs>
           <marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">
@@ -670,6 +735,55 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
         />
       )}
 
+      {/* 右键菜单：显式的"编辑文字"入口（双击也能改，但不好发现） */}
+      {menu && nodesById.get(menu.id) && (
+        <>
+          {/* 点击任意处关闭 */}
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 40 }}
+            onPointerDown={() => setMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setMenu(null)
+            }}
+          />
+          <div
+            style={{
+              position: 'fixed',
+              left: Math.min(menu.x, window.innerWidth - 150),
+              top: Math.min(menu.y, window.innerHeight - 90),
+              zIndex: 41,
+              background: '#fff',
+              border: '1px solid #d5d9de',
+              borderRadius: 6,
+              boxShadow: '0 4px 16px rgba(15,23,42,0.14)',
+              padding: 4,
+              minWidth: 132
+            }}
+          >
+            <button
+              style={menuItemStyle}
+              onClick={() => {
+                setSelected([menu.id])
+                setEditingId(menu.id)
+                setMenu(null)
+              }}
+            >
+              编辑文字
+            </button>
+            <button
+              style={menuItemStyle}
+              onClick={() => {
+                removeItems([menu.id])
+                setMenu(null)
+              }}
+            >
+              删除节点
+            </button>
+          </div>
+        </>
+      )}
+
       {/* 缩放控制 */}
       <div style={zoomBarStyle}>
         <button
@@ -718,6 +832,20 @@ const zoomBtnStyle: React.CSSProperties = {
   background: 'transparent',
   fontSize: 13,
   lineHeight: '22px',
+  cursor: 'pointer'
+}
+
+/** 右键菜单项 */
+const menuItemStyle: React.CSSProperties = {
+  display: 'block',
+  width: '100%',
+  textAlign: 'left',
+  padding: '6px 10px',
+  border: 'none',
+  borderRadius: 4,
+  background: 'transparent',
+  fontSize: 13,
+  color: '#334155',
   cursor: 'pointer'
 }
 

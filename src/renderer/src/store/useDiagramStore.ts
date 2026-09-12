@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Diagram, DiagramKind, DiagramSettings, Edge, EdgeDirection, Node } from '../types/diagram'
 import { DEFAULT_SETTINGS, createDiagram } from '../types/diagram'
+import { AUTOSAVE_INTERVAL, writeAutoSave } from './autoSave'
 
 interface Snapshot {
   diagrams: Record<string, Diagram>
@@ -13,6 +14,8 @@ interface DiagramStore {
   selectedIds: string[]
   past: Snapshot[]
   future: Snapshot[]
+  /** 上次自动保存的时间戳（0 表示还没保存过） */
+  lastAutoSaveAt: number
 
   setActiveKind: (kind: DiagramKind) => void
   getActiveDiagram: () => Diagram
@@ -36,6 +39,8 @@ interface DiagramStore {
   resetAll: () => void
   /** 从项目文件恢复 */
   loadProject: (diagrams: Record<string, Diagram>, activeKind: DiagramKind) => void
+  /** 崩溃恢复：从自动保存快照还原 */
+  restoreAutoSave: (diagrams: Record<string, Diagram>, activeKind: DiagramKind) => void
   exportAll: () => Record<string, Diagram>
 }
 
@@ -116,7 +121,10 @@ function sanitizeNodes(raw: unknown[]): Node[] {
       w: Math.max(1, num(n.w, 100)),
       h: Math.max(1, num(n.h, 50)),
       data: n.data && typeof n.data === 'object' ? n.data : undefined,
-      fixed: n.fixed === true
+      fixed: n.fixed === true,
+      // sourceKey 必须原样保留：它是增量合并的"身份证"，
+      // 一旦在保存/载入的途中被丢掉，重新生成就会退化成"全部覆盖"。
+      sourceKey: typeof n.sourceKey === 'string' && n.sourceKey ? n.sourceKey : undefined
     })
   }
   return out
@@ -143,7 +151,18 @@ function sanitizeEdges(raw: unknown[], nodeIds: Set<string>): Edge[] {
       const to = (typeof d.to === 'string' && dirs.has(d.to) ? d.to : 'auto') as EdgeDirection
       direction = { from, to }
     }
-    out.push({ ...(e as Edge), id: e.id, from: e.from, to: e.to, direction })
+    // 显式折点也可能被改坏：只保留坐标有效的点，少于 2 个就当它不存在（回落到自动路由）
+    let points: Edge['points']
+    if (Array.isArray(e.points)) {
+      const valid = e.points.filter(
+        (p): p is { x: number; y: number } =>
+          !!p && typeof p === 'object' &&
+          Number.isFinite((p as { x?: unknown }).x) &&
+          Number.isFinite((p as { y?: unknown }).y)
+      )
+      if (valid.length >= 2) points = valid
+    }
+    out.push({ ...(e as Edge), id: e.id, from: e.from, to: e.to, direction, points })
   }
   return out
 }
@@ -161,6 +180,7 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
   selectedIds: [],
   past: [],
   future: [],
+  lastAutoSaveAt: 0,
 
   setActiveKind: (kind) => {
     // 切换标签只是查看视角，不进历史，避免 Ctrl+Z 出现“点了没反应”的空操作
@@ -345,28 +365,90 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
   loadProject: (diagrams, activeKind) => {
     // 容错：旧版本/手工编辑的项目文件可能缺少某些图类型或 settings 字段，
     // 缺什么补什么，损坏的节点/连线直接丢弃，否则渲染层读到 undefined 会直接白屏
-    const normalized: Record<string, Diagram> = {}
-    for (const k of ALL_KINDS) {
-      const raw = diagrams?.[k]
-      if (raw && Array.isArray(raw.nodes) && Array.isArray(raw.edges)) {
-        const nodes = sanitizeNodes(raw.nodes)
-        const edges = sanitizeEdges(raw.edges, new Set(nodes.map((n) => n.id)))
-        normalized[k] = {
-          ...raw,
-          id: typeof raw.id === 'string' && raw.id ? raw.id : `${k}-${Date.now()}`,
-          kind: k,
-          title: typeof raw.title === 'string' && raw.title ? raw.title : KIND_TITLES[k],
-          nodes,
-          edges,
-          settings: sanitizeSettings(raw.settings)
-        }
-      } else {
-        normalized[k] = createDiagram(k, KIND_TITLES[k])
-      }
-    }
+    const normalized = normalizeDiagrams(diagrams)
+    const kind: DiagramKind = ALL_KINDS.includes(activeKind) ? activeKind : 'erTotal'
+    set({ diagrams: normalized, activeKind: kind, selectedIds: [], past: [], future: [] })
+  },
+
+  restoreAutoSave: (diagrams, activeKind) => {
+    // 与打开项目同一条容错路径：快照也可能来自旧版本或写到一半
+    const normalized = normalizeDiagrams(diagrams)
     const kind: DiagramKind = ALL_KINDS.includes(activeKind) ? activeKind : 'erTotal'
     set({ diagrams: normalized, activeKind: kind, selectedIds: [], past: [], future: [] })
   },
 
   exportAll: () => get().diagrams
 }))
+
+/* ------------------------------------------------------------------ *
+ * 自动保存
+ *
+ * 用 store.subscribe 而不是在几十个 action 里各写一遍 schedule()：
+ *  · 少侵入 —— 以后新增 action 不会漏掉自动保存；
+ *  · 按内容判断 —— 只有 diagrams 真的换过引用（即发生了修改）才排期，
+ *    选择集变化、切换标签等不会触发无意义的写盘。
+ * ------------------------------------------------------------------ */
+let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+let lastSavedDiagrams: unknown = null
+
+function scheduleAutoSave(get: () => DiagramStore, set: (p: Partial<DiagramStore>) => void): void {
+  if (autoSaveTimer !== null) return
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null
+    const s = get()
+    if (s.diagrams === lastSavedDiagrams) return
+    const ok = writeAutoSave(s.diagrams, s.activeKind)
+    if (ok) {
+      lastSavedDiagrams = s.diagrams
+      set({ lastAutoSaveAt: Date.now() })
+    }
+  }, AUTOSAVE_INTERVAL)
+}
+
+useDiagramStore.subscribe((s, prev) => {
+  if (s.diagrams === prev.diagrams) return
+  scheduleAutoSave(
+    () => useDiagramStore.getState(),
+    (p) => useDiagramStore.setState(p)
+  )
+})
+
+/** 立即落盘（切换图类型、关闭窗口前调用），返回是否成功 */
+export function flushAutoSave(): boolean {
+  const s = useDiagramStore.getState()
+  if (s.diagrams === lastSavedDiagrams) return true
+  const ok = writeAutoSave(s.diagrams, s.activeKind)
+  if (ok) {
+    lastSavedDiagrams = s.diagrams
+    useDiagramStore.setState({ lastAutoSaveAt: Date.now() })
+  }
+  return ok
+}
+
+/** 标记当前内容已保存（打开项目/恢复快照后调用，避免立刻重复写一份） */
+export function markAutoSaved(): void {
+  lastSavedDiagrams = useDiagramStore.getState().diagrams
+}
+
+function normalizeDiagrams(diagrams: Record<string, Diagram> | undefined): Record<string, Diagram> {
+  const normalized: Record<string, Diagram> = {}
+  for (const k of ALL_KINDS) {
+    const raw = diagrams?.[k]
+    if (raw && Array.isArray(raw.nodes) && Array.isArray(raw.edges)) {
+      const nodes = sanitizeNodes(raw.nodes)
+      const edges = sanitizeEdges(raw.edges, new Set(nodes.map((n) => n.id)))
+      normalized[k] = {
+        ...raw,
+        id: typeof raw.id === 'string' && raw.id ? raw.id : `${k}-${Date.now()}`,
+        kind: k,
+        title: typeof raw.title === 'string' && raw.title ? raw.title : KIND_TITLES[k],
+        nodes,
+        edges,
+        settings: sanitizeSettings(raw.settings)
+      }
+    } else {
+      normalized[k] = createDiagram(k, KIND_TITLES[k])
+    }
+  }
+  return normalized
+}

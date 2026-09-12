@@ -117,6 +117,43 @@ async function main() {
   })()`)
   console.log('CSP 图片通路: ' + JSON.stringify(cspOk))
 
+  // 成品里的拖拽必须真的可用：原生 HTML5 拖拽是否被拦住 + 连续拖动节点
+  const drag = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+    const svg = document.querySelector('svg')
+
+    // 1) 原生拖拽是否被取消
+    const probe = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })
+    const nativeBlocked = !svg.dispatchEvent(probe)
+
+    // 2) 连续拖动每个节点。
+    //    位移用"节点自己的第一个 text 子元素"来量：文字一定跟着节点走，
+    //    而它的包围盒不依赖节点自身尺寸 —— 节点被别的东西压住也不会把尺寸量错
+    //    （早先直接量图形本体，节点被覆盖后量到的尺寸是错的，于是报出 199/566 这种假异常）。
+    const groups = () => Array.from(document.querySelectorAll('svg [data-node-id]'))
+    const moves = []
+    for (const g of groups()) {
+      const shape = g.querySelector('rect, ellipse, polygon, circle')
+      const marker = g.querySelector('text')
+      if (!shape || !marker) continue
+      const before = marker.getBoundingClientRect()
+      const sx = before.left + before.width / 2
+      const sy = before.top + before.height / 2
+      const dn = (t, x, y, b) => shape.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', button: 0, buttons: b }))
+      dn('pointerdown', sx, sy, 1); await sleep(20)
+      for (let i = 1; i <= 4; i++) { dn('pointermove', sx + 70 * i / 4, sy + 40 * i / 4, 1); await sleep(28) }
+      dn('pointerup', sx + 70, sy + 40, 0); await sleep(120)
+      const after = marker.getBoundingClientRect()
+      moves.push({
+        dx: Math.round(after.left - before.left),
+        dy: Math.round(after.top - before.top)
+      })
+    }
+    const allExact = moves.length > 0 && moves.every((m) => Math.abs(m.dx - 70) <= 3 && Math.abs(m.dy - 40) <= 3)
+    return { nativeDragBlocked: nativeBlocked, textSelection: String(window.getSelection() || ''), moves, allExact }
+  })()`)
+  console.log('成品拖拽验证: ' + JSON.stringify(drag))
+
   try { ws.close() } catch {}
   try { child.kill() } catch {}
   await sleep(500)

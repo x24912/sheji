@@ -74,7 +74,8 @@ export function generateErTotal(input: ErGenInput): Diagram {
       y: 0,
       w: settings.entityW,
       h: settings.entityH,
-      data: { pk: t.pk }
+      data: { pk: t.pk },
+      sourceKey: `table:${t.name}`
     }
     entityNodes.push(node)
     entityIdByName.set(t.name, node.id)
@@ -94,7 +95,8 @@ export function generateErTotal(input: ErGenInput): Diagram {
       x: 0,
       y: 0,
       w: Math.max(settings.entityW * 0.7, 50),
-      h: Math.max(settings.entityH * 0.7, 40)
+      h: Math.max(settings.entityH * 0.7, 40),
+      sourceKey: `relation:${rel.from}-${rel.to}`
     }
     relationNodes.push(relNode)
     nodes.push(relNode)
@@ -118,7 +120,8 @@ export function generateErTotal(input: ErGenInput): Diagram {
           y: 0,
           w: settings.attrW,
           h: settings.attrH,
-          data: { pk: col.primary || t.pk.includes(col.name), fk: col.foreign }
+          data: { pk: col.primary || t.pk.includes(col.name), fk: col.foreign },
+          sourceKey: `field:${t.name}.${col.name}`
         }
         list.push(node)
         attrNodes.push(node)
@@ -335,13 +338,15 @@ export function generateErTotal(input: ErGenInput): Diagram {
       id: nanoid(8),
       from: fromId,
       to: rc.rel.id,
-      cardinality: cardMark(rc.card, 'from')
+      cardinality: cardMark(rc.card, 'from'),
+      sourceKey: `edge:${rc.fromTable}-${rc.toTable}#from`
     })
     edges.push({
       id: nanoid(8),
       from: rc.rel.id,
       to: toId,
-      cardinality: cardMark(rc.card, 'to')
+      cardinality: cardMark(rc.card, 'to'),
+      sourceKey: `edge:${rc.fromTable}-${rc.toTable}#to`
     })
   }
   // 实体 → 属性
@@ -349,7 +354,7 @@ export function generateErTotal(input: ErGenInput): Diagram {
     const table = tableByName.get(entity.label.split('\n')[0])
     if (!table) continue
     for (const a of attrsByTable.get(table.name) ?? []) {
-      edges.push({ id: nanoid(8), from: entity.id, to: a.id })
+      edges.push({ id: nanoid(8), from: entity.id, to: a.id, sourceKey: `edge:${table.name}.${a.label}` })
     }
   }
 

@@ -11,7 +11,17 @@ export interface StructureInput {
   title?: string
 }
 
-function toTreeLayoutNode(tn: TreeNode, idMap: Map<string, string>, fontSize: number): TreeLayoutNode {
+/**
+ * 缩进树 → 布局树。
+ * 同时为每个节点生成稳定的 sourceKey（`tree:父/子/序号`），
+ * 这样"改了大纲再生成"能按 key 认领回原节点、保住用户手工拖过的位置。
+ */
+function toTreeLayoutNode(
+  tn: TreeNode,
+  idMap: Map<string, string>,
+  fontSize: number,
+  sourceKey: string
+): TreeLayoutNode {
   const id = nanoid(8)
   idMap.set(id, tn.label)
   // 节点宽度按文本自适应（中文 1 字 ≈ fontSize 宽），并限制在合理范围
@@ -24,7 +34,10 @@ function toTreeLayoutNode(tn: TreeNode, idMap: Map<string, string>, fontSize: nu
     branch: tn.branch,
     w,
     h,
-    children: tn.children.map((c) => toTreeLayoutNode(c, idMap, fontSize))
+    sourceKey,
+    children: tn.children.map((c, i) =>
+      toTreeLayoutNode(c, idMap, fontSize, `${sourceKey}/${i + 1}-${c.label}`)
+    )
   }
 }
 
@@ -36,7 +49,7 @@ export function generateStructure(input: StructureInput): Diagram {
   const { text, settings, title = '功能结构图' } = input
   const { roots } = parseIndentText(text)
   const idMap = new Map<string, string>()
-  const treeRoots = roots.map((r) => toTreeLayoutNode(r, idMap, settings.fontSize))
+  const treeRoots = roots.map((r, i) => toTreeLayoutNode(r, idMap, settings.fontSize, `tree:${i + 1}-${r.label}`))
 
   const lr = settings.treeDirection === 'lr'
   const df = densityFactor(settings.density)
@@ -61,11 +74,12 @@ export function generateStructure(input: StructureInput): Diagram {
       x: lr ? p.x : p.x - tn.w / 2,
       y: lr ? p.y - tn.h / 2 : p.y,
       w: tn.w,
-      h: tn.h
+      h: tn.h,
+      sourceKey: tn.sourceKey
     }
     nodes.push(node)
     for (const child of tn.children) {
-      edges.push({ id: nanoid(8), from: tn.id, to: child.id })
+      edges.push({ id: nanoid(8), from: tn.id, to: child.id, sourceKey: `edge:${tn.sourceKey}->${child.sourceKey}` })
       place(child)
     }
   }

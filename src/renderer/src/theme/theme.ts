@@ -7,6 +7,10 @@ import type { NodeType } from '../types/diagram'
  * - 中等饱和度、明度较高的填充 + 稍深的同色系描边，黑白打印时仍有层次；
  * - 同一类型在所有图（E-R / ERD / 结构图 / 用例图 / 流程图）和导出中颜色一致；
  * - 文字统一深灰蓝（#1f2937），避免纯黑过于生硬。
+ *
+ * 形状的几何信息（圆角、投影、菱形/多边形顶点、文字排布…）统一放在
+ * theme/shapeRegistry.ts，这里只管颜色。历史上这些几何常量散落在本文件与
+ * 各个渲染器里，改一处漏一处就会造成"屏幕好好的、导出变形"。
  */
 export interface NodeTheme {
   /** 形状填充色 */
@@ -74,26 +78,8 @@ export const TABLE_ZEBRA = '#f7f9fc'
 /** PK / FK 小标签配色 */
 export const PK_CHIP = { fill: '#fee2e2', text: '#b91c1c' }
 export const FK_CHIP = { fill: '#dbeafe', text: '#1d4ed8' }
+/** 画布与导出统一的描边宽度 */
+export const STROKE_WIDTH = 1.3
 
-/** 圆角半径（按节点类型） */
-export function cornerRadius(type: NodeType): number {
-  switch (type) {
-    case 'entity':
-    case 'process':
-      return 8
-    case 'table':
-      return 8
-    case 'system':
-      return 14
-    default:
-      return 6
-  }
-}
-
-/**
- * 是否给该类型加投影。
- * 属性节点数量最多，拖拽时省略投影可获得更好的帧率。
- */
-export function useShadow(type: NodeType): boolean {
-  return type !== 'attribute' && type !== 'text'
-}
+// 形状几何统一由 shapeRegistry 提供，这里转出去，调用点不必改
+export { cornerRadius, useShadow, shapeSpec } from './shapeRegistry'

@@ -14,6 +14,8 @@ export interface TreeLayoutNode {
   id: string
   label: string
   branch?: string
+  /** 稳定业务标识，透传给 Node.sourceKey */
+  sourceKey?: string
   children: TreeLayoutNode[]
   w: number
   h: number

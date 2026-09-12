@@ -29,19 +29,18 @@ select {
 
 /*
  * 画布上的 SVG 必须禁掉浏览器原生的拖拽与文本选择。
- * Chromium 会把 SVG 里的 <text> 当成可拖动内容：一旦被接管，
+ * Chromium 会把 SVG 里的元素当成可拖动内容：一旦被接管，
  * 手势就变成"禁止光标 + 半透明虚影 + 松手回弹"，节点再也拖不动。
- * 组件里已用 onDragStart/onSelectStart 兜底，这里再补一层样式保险。
+ *
+ * 这里是最内层的一道保险；组件侧另有四层（document 捕获拦截、onDragStart、
+ * 容器 data-draggable="false"、元素级 draggable="false"），见 Canvas.tsx。
  */
-svg {
+[data-draggable='false'],
+[data-draggable='false'] *,
+svg,
+svg * {
+  -webkit-user-drag: none;
   -webkit-user-select: none;
   -moz-user-select: none;
   user-select: none;
-  -webkit-user-drag: none;
-}
-
-svg text {
-  -webkit-user-select: none;
-  user-select: none;
-  -webkit-user-drag: none;
 }

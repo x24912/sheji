@@ -42,10 +42,14 @@ const SCRIPT = `(async () => {
   }
 
   const drag = async (node, dx, dy) => {
-    dn(svg, 'pointerdown', node.cx, node.cy, 1)
+    // 关键：pointerdown 必须落在节点【图形元素】上，事件才能冒泡到节点的委托处理器。
+    // 派发到 <svg> 会被当成"按住空白处"——那是平移画布，不是拖节点
+    // （这一点本身就是我早期测试误报"位移 270px"的原因）。
+    const el = node.el
+    dn(el, 'pointerdown', node.cx, node.cy, 1)
     await sleep(20)
-    for (let i = 1; i <= 4; i++) { dn(svg, 'pointermove', node.cx + dx * i / 4, node.cy + dy * i / 4, 1); await sleep(30) }
-    dn(svg, 'pointerup', node.cx + dx, node.cy + dy, 0)
+    for (let i = 1; i <= 4; i++) { dn(el, 'pointermove', node.cx + dx * i / 4, node.cy + dy * i / 4, 1); await sleep(30) }
+    dn(el, 'pointerup', node.cx + dx, node.cy + dy, 0)
     await sleep(150)
   }
 

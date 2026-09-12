@@ -58,7 +58,8 @@ export function generateErd(input: ErdInput): Diagram {
             pk: c.primary || t.pk.includes(c.name),
             fk: c.foreign
           }))
-        }
+        },
+        sourceKey: `table:${t.name}`
       }
     }
   })
@@ -80,7 +81,8 @@ export function generateErd(input: ErdInput): Diagram {
         from: from.id,
         to: to.id,
         label: rel.cardinality === '1:1' ? '1:1' : rel.cardinality === '1:N' ? '1:N' : 'N:M',
-        dashed: rel.source === 'infer'
+        dashed: rel.source === 'infer',
+        sourceKey: `rel:${key}`
       })
     }
   }

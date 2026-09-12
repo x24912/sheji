@@ -4,7 +4,8 @@ import InputPanel, { EMPTY_INPUTS, type Inputs } from './components/panels/Input
 import SettingsPanel from './components/panels/SettingsPanel'
 import SettingsModal from './components/panels/SettingsModal'
 import AiModal from './components/panels/AiModal'
-import { useDiagramStore } from './store/useDiagramStore'
+import { useDiagramStore, flushAutoSave, markAutoSaved } from './store/useDiagramStore'
+import { clearAutoSave, formatSavedAt, hasContent, readAutoSave } from './store/autoSave'
 import { parseSql, type Table } from './parsers/sqlParser'
 import { mergeRelationships } from './parsers/relationParser'
 import { generateErTotal } from './generators/erTotalGenerator'
@@ -49,6 +50,23 @@ export default function App(): JSX.Element {
     from: 'auto',
     to: 'auto'
   })
+  /** 崩溃恢复提示：有未保存快照时才出现 */
+  const [recover, setRecover] = useState<{ savedAt: number } | null>(null)
+
+  // ---- 崩溃恢复：启动时看看有没有自动保存的快照 ----
+  useEffect(() => {
+    const snap = readAutoSave()
+    if (hasContent(snap)) setRecover({ savedAt: snap?.savedAt ?? 0 })
+  }, [])
+
+  // ---- 关闭/刷新前把最新内容落盘，避免"刚画的还没到自动保存间隔就关了" ----
+  useEffect(() => {
+    const onBeforeUnload = (): void => {
+      flushAutoSave()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [])
 
   const patchInputs = useCallback((patch: Partial<Inputs>): void => {
     setInputs((prev) => ({ ...prev, ...patch }))
@@ -297,7 +315,7 @@ export default function App(): JSX.Element {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* ===== 顶部工具栏 ===== */}
       <div style={toolbarStyle}>
-        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.6.0</strong>
+        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.7.0</strong>
         <div style={{ display: 'flex', gap: 4 }}>
           {KINDS.map((k) => (
             <button
@@ -456,6 +474,39 @@ export default function App(): JSX.Element {
         )}
       </div>
 
+      {/* 崩溃恢复提示：不打断操作，放在弹窗之上、状态栏附近 */}
+      {recover && (
+        <div style={recoverBarStyle}>
+          <span>发现 {formatSavedAt(recover.savedAt)} 的自动保存内容（上次可能没有正常退出）</span>
+          <div style={{ flex: 1 }} />
+          <button
+            style={recoverPrimaryBtn}
+            onClick={() => {
+              const snap = readAutoSave()
+              if (snap) {
+                useDiagramStore.getState().restoreAutoSave(snap.diagrams, snap.activeKind)
+                markAutoSaved()
+                setFitSignal((v) => v + 1)
+                setStatus({ ok: true, text: '已恢复自动保存的内容' })
+              }
+              setRecover(null)
+            }}
+          >
+            恢复
+          </button>
+          <button
+            style={recoverGhostBtn}
+            onClick={() => {
+              clearAutoSave()
+              setRecover(null)
+              setStatus({ ok: true, text: '已忽略自动保存内容（快照已删除）' })
+            }}
+          >
+            忽略并删除
+          </button>
+        </div>
+      )}
+
       {/* 弹窗 */}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
       {showAi && (
@@ -494,6 +545,38 @@ const toolbarStyle: React.CSSProperties = {
   background: '#fff',
   borderBottom: '1px solid #e3e6ea',
   flexWrap: 'wrap'
+}
+
+/** 崩溃恢复提示条 */
+const recoverBarStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  padding: '8px 14px',
+  background: '#fffbeb',
+  borderTop: '1px solid #fde68a',
+  color: '#92400e',
+  fontSize: 12.5
+}
+
+const recoverPrimaryBtn: React.CSSProperties = {
+  padding: '4px 14px',
+  border: 'none',
+  borderRadius: 5,
+  background: '#d97706',
+  color: '#fff',
+  fontSize: 12.5,
+  cursor: 'pointer'
+}
+
+const recoverGhostBtn: React.CSSProperties = {
+  padding: '4px 12px',
+  border: '1px solid #e7c893',
+  borderRadius: 5,
+  background: '#fff',
+  color: '#92400e',
+  fontSize: 12.5,
+  cursor: 'pointer'
 }
 
 const tabBtn: React.CSSProperties = {

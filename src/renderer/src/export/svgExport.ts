@@ -6,11 +6,20 @@ import {
   MUTED_TEXT_COLOR,
   NODE_TEXT_COLOR,
   SHADOW_FILTER_ID,
+  STROKE_WIDTH,
   TABLE_ZEBRA,
-  cornerRadius,
-  nodeTheme,
-  useShadow
+  nodeTheme
 } from '../theme/theme'
+import {
+  TABLE_HEADER_H,
+  diamondPoints,
+  labelLayout,
+  parallelogramPoints,
+  pentagonPoints,
+  pointsToString,
+  shapeSpec,
+  stickmanParts
+} from '../theme/shapeRegistry'
 import { wrapTextByWidth } from '../utils/text'
 
 /** SVG 转义 */
@@ -26,9 +35,12 @@ function fontFamily(s: DiagramSettings): string {
   return FONT_FAMILIES[s.fontFamily]
 }
 
+/** 导出物不应可拖拽/可选中（WPS、Illustrator、浏览器打开时都不会拖出虚影） */
+const ND = ' draggable="false"'
+
 /** 与画布一致的投影（导出后观感才和屏幕上一样） */
 function shadowAttr(node: Node): string {
-  return useShadow(node.type) ? ` filter="url(#${SHADOW_FILTER_ID})"` : ''
+  return shapeSpec(node.type).shadow ? ` filter="url(#${SHADOW_FILTER_ID})"` : ''
 }
 
 function textEl(x: number, y: number, content: string, s: DiagramSettings, opts: { underline?: boolean; anchor?: 'middle' | 'start' | 'end'; size?: number; fill?: string; weight?: number; maxWidth?: number } = {}): string {
@@ -53,59 +65,44 @@ function textEl(x: number, y: number, content: string, s: DiagramSettings, opts:
 function shapeOf(node: Node, s: DiagramSettings): string {
   const { x, y, w, h } = node
   const theme = nodeTheme(node.type)
-  // 线宽与画布一致（画布 1.3），缩小后仍与屏幕上看到的一致
-  const sw = 1.3
+  const spec = shapeSpec(node.type)
+  const sw = STROKE_WIDTH
   const fill = theme.fill
   const stroke = theme.stroke
   const sh = shadowAttr(node)
   const g = (body: string): string => `<g${sh}>${body}</g>`
-  switch (node.type) {
-    case 'entity':
-    case 'process':
-      return g(
-        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${cornerRadius(node.type)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
-      )
-    case 'start':
-    case 'end':
-      return g(
-        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(w, h) / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
-      )
-    case 'attribute':
-    case 'usecase':
-      return `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
-    case 'relation':
-    case 'decision':
-      return g(
-        `<polygon points="${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
-      )
-    case 'io':
-      return g(
-        `<polygon points="${x + Math.min(w * 0.2, 16)},${y} ${x + w},${y} ${x + w - Math.min(w * 0.2, 16)},${y + h} ${x},${y + h}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
-      )
-    case 'exception':
-      return g(
-        `<polygon points="${x + Math.min(w * 0.15, 12)},${y} ${x + w},${y} ${x + w},${y + h} ${x},${y + h} ${x},${y + Math.min(h * 0.3, 18)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
-      )
-    case 'role': {
-      const cx = x + w / 2
-      const headR = Math.min(w, h) * 0.16
-      const headCy = y + headR + 2
-      const bodyTop = headCy + headR + 2
-      const bodyBottom = y + h * 0.62
-      const armY = y + h * 0.42
+  const base = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"${ND}`
+  switch (spec.kind) {
+    case 'rect':
+      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>`)
+    case 'stadium':
+      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(w, h) / 2}" ${base}/>`)
+    case 'ellipse':
+      return `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" ${base}/>`
+    case 'diamond':
+      return g(`<polygon points="${pointsToString(diamondPoints(node))}" ${base}/>`)
+    case 'parallelogram':
+      return g(`<polygon points="${pointsToString(parallelogramPoints(node))}" ${base}/>`)
+    case 'pentagon':
+      return g(`<polygon points="${pointsToString(pentagonPoints(node))}" ${base}/>`)
+    case 'stickman': {
+      const p = stickmanParts(node)
+      const ln = `stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"${ND}`
       return (
-        `<circle cx="${cx}" cy="${headCy}" r="${headR}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>` +
-        `<line x1="${cx}" y1="${bodyTop}" x2="${cx}" y2="${bodyBottom}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>` +
-        `<line x1="${x + w * 0.2}" y1="${armY}" x2="${x + w * 0.8}" y2="${armY}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>` +
-        `<line x1="${cx}" y1="${bodyBottom}" x2="${x + w * 0.24}" y2="${y + h}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>` +
-        `<line x1="${cx}" y1="${bodyBottom}" x2="${x + w * 0.76}" y2="${y + h}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>`
+        `<circle cx="${p.headCx}" cy="${p.headCy}" r="${p.headR}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${ND}/>` +
+        `<line x1="${p.headCx}" y1="${p.bodyTop}" x2="${p.headCx}" y2="${p.bodyBottom}" ${ln}/>` +
+        `<line x1="${x + w * 0.2}" y1="${p.armY}" x2="${x + w * 0.8}" y2="${p.armY}" ${ln}/>` +
+        `<line x1="${p.headCx}" y1="${p.bodyBottom}" x2="${p.legLeftX}" y2="${p.bottomY}" ${ln}/>` +
+        `<line x1="${p.headCx}" y1="${p.bodyBottom}" x2="${p.legRightX}" y2="${p.bottomY}" ${ln}/>`
       )
     }
-    case 'system':
-      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${cornerRadius('system')}" fill="#f8fafc" fill-opacity="0.65" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="7 5"/>`
+    case 'boundary':
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" fill="#f8fafc" fill-opacity="0.65" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="7 5"${ND}/>`
+    case 'none':
+      return ''
     case 'table': {
       const fields = (node.data?.fields ?? []) as Array<{ name: string; type: string; pk: boolean; fk: boolean }>
-      const headerH = 28
+      const headerH = TABLE_HEADER_H
       const showType = s.showFieldType
       const showMark = s.showIndexMark
       const chipW = 26
@@ -113,62 +110,59 @@ function shapeOf(node: Node, s: DiagramSettings): string {
       const zebra = fields
         .map((_, i) =>
           i % 2 === 1
-            ? `<rect x="${x + 1}" y="${y + headerH + i * s.rowH}" width="${w - 2}" height="${s.rowH}" fill="${TABLE_ZEBRA}"/>`
+            ? `<rect x="${x + 1}" y="${y + headerH + i * s.rowH}" width="${w - 2}" height="${s.rowH}" fill="${TABLE_ZEBRA}"${ND}/>`
             : ''
         )
         .join('')
-      // 表头渐变：画布用的是 linearGradient，导出同样使用以保持一致观感
       const gid = `head-${node.id}`
       let out =
         `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="0">` +
         `<stop offset="0%" stop-color="${theme.accent}"/><stop offset="100%" stop-color="${theme.accentTo}"/>` +
         `</linearGradient></defs>` +
-        `<g${sh}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#ffffff" stroke="${stroke}" stroke-width="${sw}"/></g>` +
+        `<g${sh}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" fill="#ffffff" stroke="${stroke}" stroke-width="${sw}"${ND}/></g>` +
         zebra +
-        `<path d="M ${x} ${y + 8} Q ${x} ${y} ${x + 8} ${y} L ${x + w - 8} ${y} Q ${x + w} ${y} ${x + w} ${y + 8} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z" fill="url(#${gid})"/>` +
-        `<text x="${x + 10}" y="${y + 19}" font-family="${fontFamily(s)}" font-size="${s.fontSize}" font-weight="600" fill="#ffffff">${esc(node.label)}</text>`
+        `<path d="M ${x} ${y + 8} Q ${x} ${y} ${x + 8} ${y} L ${x + w - 8} ${y} Q ${x + w} ${y} ${x + w} ${y + 8} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z" fill="url(#${gid})"${ND}/>` +
+        `<text x="${x + 10}" y="${y + 19}" font-family="${fontFamily(s)}" font-size="${s.fontSize}" font-weight="600" fill="#ffffff"${ND}>${esc(node.label)}</text>`
       fields.forEach((f, i) => {
         const fy = y + headerH + i * s.rowH
-        const cy = fy + s.rowH / 2
-        out += `<line x1="${x}" y1="${fy}" x2="${x + w}" y2="${fy}" stroke="#eef1f6" stroke-width="0.8"/>`
-        out += `<text x="${x + 10}" y="${cy + s.fontSize * 0.35}" font-family="${fontFamily(s)}" font-size="${s.fontSize - 1}" fill="${NODE_TEXT_COLOR}"${s.pkUnderline && f.pk ? ' text-decoration="underline"' : ''}>${esc(f.name)}</text>`
+        const fcy = fy + s.rowH / 2
+        out += `<line x1="${x}" y1="${fy}" x2="${x + w}" y2="${fy}" stroke="#eef1f6" stroke-width="0.8"${ND}/>`
+        out += `<text x="${x + 10}" y="${fcy + s.fontSize * 0.35}" font-family="${fontFamily(s)}" font-size="${s.fontSize - 1}" fill="${NODE_TEXT_COLOR}"${s.pkUnderline && f.pk ? ' text-decoration="underline"' : ''}${ND}>${esc(f.name)}</text>`
         if (showType) {
-          out += `<text x="${x + w - 10 - (showMark && (f.pk || f.fk) ? chipW + 8 : 0)}" y="${cy + (s.fontSize - 2) * 0.35}" text-anchor="end" font-family="${fontFamily(s)}" font-size="${s.fontSize - 2}" fill="${MUTED_TEXT_COLOR}">${esc(f.type)}</text>`
+          out += `<text x="${x + w - 10 - (showMark && (f.pk || f.fk) ? chipW + 8 : 0)}" y="${fcy + (s.fontSize - 2) * 0.35}" text-anchor="end" font-family="${fontFamily(s)}" font-size="${s.fontSize - 2}" fill="${MUTED_TEXT_COLOR}"${ND}>${esc(f.type)}</text>`
         }
         if (showMark && (f.pk || f.fk)) {
           const c = f.pk ? { f: '#fee2e2', t: '#b91c1c' } : { f: '#dbeafe', t: '#1d4ed8' }
           out +=
-            `<rect x="${x + w - 10 - chipW}" y="${cy - chipH / 2}" width="${chipW}" height="${chipH}" rx="${chipH / 2}" fill="${c.f}"/>` +
-            `<text x="${x + w - 10 - chipW / 2}" y="${cy + 3}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${s.fontSize - 3}" font-weight="700" fill="${c.t}">${f.pk ? 'PK' : 'FK'}</text>`
+            `<rect x="${x + w - 10 - chipW}" y="${fcy - chipH / 2}" width="${chipW}" height="${chipH}" rx="${chipH / 2}" fill="${c.f}"${ND}/>` +
+            `<text x="${x + w - 10 - chipW / 2}" y="${fcy + 3}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${s.fontSize - 3}" font-weight="700" fill="${c.t}"${ND}>${f.pk ? 'PK' : 'FK'}</text>`
         }
       })
       return out
     }
     default:
-      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${cornerRadius(node.type)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`
+      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>`)
   }
 }
 
 function nodeText(node: Node, s: DiagramSettings): string {
-  const { x, y, w, h } = node
-  const cx = x + w / 2
-  const cy = y + h / 2
-  switch (node.type) {
-    case 'role':
-      return textEl(cx, y + h + 14, node.label, s)
-    case 'system':
-      return textEl(x + 12, y + 18, node.label, s, { anchor: 'start', size: s.fontSize + 2, weight: 600 })
-    case 'text':
-      return textEl(x, y + 14, node.label, s, { anchor: 'start' })
-    case 'attribute':
-      return textEl(cx, cy, node.label, s, {
-        underline: s.pkUnderline && node.data?.pk === true,
-          maxWidth: w - 12,
-        size: s.fontSize - 1
-      })
-    default:
-      return textEl(cx, cy, node.label, s, { maxWidth: w - 16 })
+  const spec = shapeSpec(node.type)
+  const lay = labelLayout(node.type, node, s.fontSize)
+  if (spec.kind === 'table') return '' // 表格文字在 shape 内渲染
+  if (spec.kind === 'stickman') return textEl(lay.cx, lay.cy, node.label, s)
+  if (spec.kind === 'boundary') {
+    return textEl(lay.startX, lay.startY, node.label, s, { anchor: 'start', size: s.fontSize + 2, weight: 600 })
   }
+  if (spec.kind === 'none') {
+    return textEl(lay.startX, lay.startY, node.label, s, { anchor: 'start' })
+  }
+  // 属性（字段名）字号小一号；换行宽度统一由 labelLayout 给出
+  const size = s.fontSize + (node.type === 'attribute' ? -1 : 0)
+  return textEl(lay.cx, lay.cy, node.label, s, {
+    underline: s.pkUnderline && node.data?.pk === true,
+    maxWidth: labelLayout(node.type, node, size).maxWidth,
+    size
+  })
 }
 
 /** 计算所有节点的包围盒（含边） */
