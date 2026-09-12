@@ -313,13 +313,8 @@ describe('自动保存与崩溃恢复', () => {
     const { tables } = parseSql(SQL)
     const rel = mergeRelationships(tables, '', { autoInfer: true })
     const makeDiagram = () =>
-      generateErTotal({
-        tables,
-        relationships: rel.relationships,
-        settings: DEFAULT_SETTINGS
-      })
+      generateErTotal({ tables, relationships: rel.relationships, settings: DEFAULT_SETTINGS })
 
-    // 连续改 5 次，每次间隔远小于 AUTOSAVE_INTERVAL
     for (let i = 0; i < 5; i++) {
       useDiagramStore.getState().replaceDiagram(makeDiagram())
       await new Promise((r) => setTimeout(r, 30))
@@ -332,5 +327,58 @@ describe('自动保存与崩溃恢复', () => {
     const snap = readAutoSave()
     expect(snap, '节流窗口到期后应自动落盘').not.toBeNull()
     expect(snap!.diagrams.erTotal.nodes.length).toBeGreaterThan(0)
+  })
+})
+
+describe('双击语义：落在节点范围内就改那一个，只有真正空白才新建', () => {
+  /**
+   * 这里测的是 Canvas.nodeAtPoint 的判定规则（几何命中），
+   * 它保证"双击标签/属性 = 改那一个"，不会在旁边再叠一个新节点。
+   * 之所以要按几何而不是按事件 target 判定：Chromium 合成 dblclick 时，
+   * 若两次点击之间 DOM 变化过，target 会回退到 <svg>，按 target 判会把
+   * "点着标签"误判成"点空白"，于是又新建一个节点。
+   */
+  interface Box {
+    x: number
+    y: number
+    w: number
+    h: number
+  }
+  /** 与 Canvas 内一致的判定：命中最后一个包含该点的节点 */
+  const hit = (nodes: Box[], x: number, y: number): Box | null => {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i]
+      if (x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) return n
+    }
+    return null
+  }
+
+  const boxes: Box[] = [
+    { x: 0, y: 0, w: 100, h: 50 },
+    { x: 200, y: 0, w: 80, h: 40 }
+  ]
+
+  it('椭圆的四角（图形之外、外接框之内）仍算命中该节点', () => {
+    expect(hit(boxes, 2, 2)).toBe(boxes[0])
+    expect(hit(boxes, 98, 48)).toBe(boxes[0])
+  })
+
+  it('真正空白处不命中任何节点', () => {
+    expect(hit(boxes, 150, 25)).toBeNull()
+    expect(hit(boxes, 0, 200)).toBeNull()
+  })
+
+  it('节点重叠时命中上层的那个', () => {
+    const stacked: Box[] = [
+      { x: 0, y: 0, w: 100, h: 100 },
+      { x: 10, y: 10, w: 50, h: 50 }
+    ]
+    expect(hit(stacked, 30, 30)).toBe(stacked[1])
+    expect(hit(stacked, 5, 5)).toBe(stacked[0])
+  })
+
+  it('边界点算命中（闭区间，避免边缘点判成空白）', () => {
+    expect(hit(boxes, 0, 0)).toBe(boxes[0])
+    expect(hit(boxes, 100, 50)).toBe(boxes[0])
   })
 })

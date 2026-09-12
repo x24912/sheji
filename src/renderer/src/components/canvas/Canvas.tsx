@@ -513,16 +513,50 @@ export default function Canvas({ connectDirs, connecting, onConnectingChange, fi
     setEditingId(node.id)
   }
 
+  /**
+   * 按坐标找出落在某节点内的节点（从上往下取第一个命中的）。
+   *
+   * 为什么不能只看事件 target：Chromium 合成 dblclick 时，如果两次点击之间 DOM
+   * 发生过变化（例如就地编辑器被卸载、或上一步刚新建过节点），target 可能回退成
+   * <svg> 根元素。此时"按 target 找 data-node-id"会得到 null，于是被误判成
+   * "双击空白"，在用户明明点着某个标签时又新建了一个节点
+   * —— 这正是用户反馈的"在我点的标签上又新增了一个节点"。
+   * 用坐标兜底后，判定只取决于几何，不再依赖事件目标。
+   */
+  const nodeAtPoint = useCallback(
+    (clientX: number, clientY: number): Node | null => {
+      const p = toWorld(clientX, clientY)
+      // 与渲染顺序相反（后画的在上面），先命中上层节点
+      for (let i = diagram.nodes.length - 1; i >= 0; i--) {
+        const n = diagram.nodes[i]
+        if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return n
+      }
+      return null
+    },
+    [diagram.nodes, toWorld]
+  )
+
   const onCanvasDoubleClick = (e: React.MouseEvent): void => {
+    // 优先按事件目标找节点（文字节点没有图形，只能靠这个路径）
     const nodeId = findAttr(e, 'data-node-id')
     if (nodeId) {
       const node = nodesById.get(nodeId)
-      if (node) onNodeDoubleClick(e, node)
-      return
+      if (node) {
+        onNodeDoubleClick(e, node)
+        return
+      }
     }
     // 双击连线不应新建节点（旧实现会在连线上凭空生成节点）
     if (findAttr(e, 'data-edge-id')) return
     if (connecting) return
+    // 坐标兜底：落在某个节点范围内就编辑它，而不是在它身上再叠一个新节点
+    const hit = nodeAtPoint(e.clientX, e.clientY)
+    if (hit) {
+      setSelected([hit.id])
+      setEditingId(hit.id)
+      return
+    }
+    // 确实是空白处：在双击位置新建一个节点并立即进入改字
     const w = toWorld(e.clientX, e.clientY)
     const node = newNodeFor(kind, w.x, w.y, settings)
     addNode(node)
