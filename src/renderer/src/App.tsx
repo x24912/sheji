@@ -5,6 +5,7 @@ import SettingsPanel from './components/panels/SettingsPanel'
 import SettingsModal from './components/panels/SettingsModal'
 import AiModal from './components/panels/AiModal'
 import { useDiagramStore, flushAutoSave, markAutoSaved } from './store/useDiagramStore'
+import { applyGenerateMode, type MergeMode } from './store/mergeDiagram'
 import { clearAutoSave, formatSavedAt, hasContent, readAutoSave } from './store/autoSave'
 import { parseSql, type Table } from './parsers/sqlParser'
 import { mergeRelationships } from './parsers/relationParser'
@@ -52,6 +53,8 @@ export default function App(): JSX.Element {
   })
   /** 崩溃恢复提示：有未保存快照时才出现 */
   const [recover, setRecover] = useState<{ savedAt: number } | null>(null)
+  /** 生成方式：默认增量合并，保住手工改过的文字与摆好的位置 */
+  const [mergeMode, setMergeMode] = useState<MergeMode>('merge')
 
   // ---- 崩溃恢复：启动时看看有没有自动保存的快照 ----
   useEffect(() => {
@@ -80,10 +83,17 @@ export default function App(): JSX.Element {
     return useDiagramStore.getState().diagrams[kind]?.settings ?? DEFAULT_SETTINGS
   }, [])
 
-  /** 生成当前图 */
+  /** 生成当前图（默认增量合并，保住手工改过的文字与位置） */
   const doGenerate = useCallback(
-    (kind: DiagramKind): void => {
+    (kind: DiagramKind, mode: MergeMode = 'merge'): void => {
       const settings = settingsOf(kind)
+      /** 拿当前图作为合并基准，并落库 + 提示 */
+      const commitGenerated = (fresh: import('./types/diagram').Diagram, hint?: string): void => {
+        const prev = useDiagramStore.getState().diagrams[kind]
+        const { diagram, summary } = applyGenerateMode(prev, fresh, mode)
+        replaceDiagram(diagram)
+        setStatus({ ok: true, text: hint ? `${summary}　${hint}` : summary })
+      }
       try {
         if (kind === 'erTotal' || kind === 'erSingle' || kind === 'erd') {
           const parsed = parseSql(inputs.sql)
@@ -101,39 +111,41 @@ export default function App(): JSX.Element {
           if (picked !== selectedTable) setSelectedTable(picked)
           const rel = mergeRelationships(parsed.tables, inputs.rel, { autoInfer: settings.autoInferFk })
           const errText = rel.errors.slice(0, 2).join('；')
+          const hint = errText ? `提示：${errText}` : undefined
           if (kind === 'erTotal') {
-            replaceDiagram(
-              generateErTotal({ tables: parsed.tables, relationships: rel.relationships, settings, title: 'E-R 总图' })
+            commitGenerated(
+              generateErTotal({ tables: parsed.tables, relationships: rel.relationships, settings, title: 'E-R 总图' }),
+              hint
             )
           } else if (kind === 'erd') {
-            replaceDiagram(
-              generateErd({ tables: parsed.tables, relationships: rel.relationships, settings, title: 'ERD 表关系图' })
+            commitGenerated(
+              generateErd({ tables: parsed.tables, relationships: rel.relationships, settings, title: 'ERD 表关系图' }),
+              hint
             )
           } else {
-            replaceDiagram(
+            commitGenerated(
               generateErSingle({
                 tables: parsed.tables,
                 relationships: rel.relationships,
                 settings,
                 tableName: picked,
                 title: `分 E-R 图：${picked}`
-              })
+              }),
+              hint
             )
           }
-          setStatus({ ok: true, text: errText ? `已生成（提示：${errText}）` : '已生成 ✓' })
         } else if (kind === 'structure') {
           if (!inputs.structure.trim()) {
             setStatus({ ok: false, text: '请输入功能结构文本' })
             return
           }
-          replaceDiagram(generateStructure({ text: inputs.structure, settings }))
-          setStatus({ ok: true, text: '已生成 ✓' })
+          commitGenerated(generateStructure({ text: inputs.structure, settings }))
         } else if (kind === 'usecase') {
           if (!inputs.usecase.trim()) {
             setStatus({ ok: false, text: '请输入角色用例文本' })
             return
           }
-          replaceDiagram(
+          commitGenerated(
             generateUsecase({
               text: inputs.usecase,
               settings,
@@ -141,14 +153,12 @@ export default function App(): JSX.Element {
               systemTitle: inputs.systemTitle || '系统'
             })
           )
-          setStatus({ ok: true, text: '已生成 ✓' })
         } else if (kind === 'flowchart') {
           if (!inputs.flowchart.trim()) {
             setStatus({ ok: false, text: '请输入流程文本' })
             return
           }
-          replaceDiagram(generateFlowchart({ text: inputs.flowchart, settings }))
-          setStatus({ ok: true, text: '已生成 ✓' })
+          commitGenerated(generateFlowchart({ text: inputs.flowchart, settings }))
         }
         setFitSignal((v) => v + 1)
       } catch (e) {
@@ -308,7 +318,7 @@ export default function App(): JSX.Element {
 
   const activeLabel = useMemo(() => KINDS.find((k) => k.key === activeKind)?.label ?? '', [activeKind])
   /** 稳定的“生成当前图”回调：拖拽节点时不再因内联箭头函数导致左侧面板重渲染 */
-  const handleGenerate = useCallback(() => doGenerate(activeKind), [doGenerate, activeKind])
+  const handleGenerate = useCallback(() => doGenerate(activeKind, mergeMode), [doGenerate, activeKind, mergeMode])
   const isErKind = activeKind === 'erTotal' || activeKind === 'erSingle' || activeKind === 'erd'
 
   return (
@@ -335,9 +345,23 @@ export default function App(): JSX.Element {
         <button
           onClick={handleGenerate}
           style={{ padding: '5px 16px', background: '#188038', color: '#fff', border: 'none', borderRadius: 6, fontSize: 13 }}
+          title={
+            mergeMode === 'merge'
+              ? '重新生成：按 sourceKey 增量合并，保留你改过的文字与摆好的位置'
+              : '重新生成：完全覆盖手工修改'
+          }
         >
           生成{activeLabel}
         </button>
+        {/* 生成方式：默认增量合并（保住手工修改），需要时切到覆盖 */}
+        <label style={mergeToggleStyle} title="选择「生成」时如何处理已有的手工修改">
+          <input
+            type="checkbox"
+            checked={mergeMode === 'merge'}
+            onChange={(e) => setMergeMode(e.target.checked ? 'merge' : 'overwrite')}
+          />
+          保留手工修改
+        </label>
         <button onClick={() => setShowAi(true)} style={ghostBtn} title={isErKind ? '用 AI 从自然语言补全表间关系' : '用 AI 从一段描述生成缩进文本'}>
           ✨ AI {isErKind ? '关系补全' : '生成'}
         </button>
@@ -535,6 +559,18 @@ const dirSelect: React.CSSProperties = {
   borderRadius: 6,
   fontSize: 12,
   background: '#fff'
+}
+
+/** 生成方式开关（保留手工修改 / 覆盖） */
+const mergeToggleStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 4,
+  fontSize: 12,
+  color: '#475569',
+  cursor: 'pointer',
+  userSelect: 'none',
+  whiteSpace: 'nowrap'
 }
 
 const toolbarStyle: React.CSSProperties = {
