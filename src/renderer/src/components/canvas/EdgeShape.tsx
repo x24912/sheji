@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import type { DiagramSettings, Edge } from '../../types/diagram'
 import { EDGE_COLOR, SELECT_COLOR } from '../../theme/theme'
-import { pathD, type Pt } from '../../utils/geom'
+import { pathCurve, pathD, pathStraight, type Pt } from '../../utils/geom'
 
 export interface LabelBox {
   /** 标签中心点 */
@@ -25,8 +25,15 @@ interface EdgeShapeProps {
 function EdgeShapeImpl(props: EdgeShapeProps): JSX.Element {
   const { edge, points, label, labelBox, settings, selected } = props
 
-  // 拐点磨圆，正交连线看起来更柔和
-  const d = pathD(points, 10)
+  // 走线方式：直线 / 曲线只把两个边界交点交给对应的 path 生成器；
+  // 正交（缺省）仍用拐点磨圆的折线，保持 v0.7 的观感不变。
+  const routing = edge.routing ?? 'orthogonal'
+  const d =
+    routing === 'straight'
+      ? pathStraight(points)
+      : routing === 'curved'
+        ? pathCurve(points)
+        : pathD(points, 10)
   const isDashed = edge.dashed || edge.branch === 'include' || edge.branch === 'extend'
   const color = selected ? SELECT_COLOR : EDGE_COLOR
   const strokeW = selected ? 2.2 : 1.4

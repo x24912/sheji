@@ -14,6 +14,33 @@ export type NodeType =
   | 'io' // 输入/输出（平行四边形）
   | 'exception' // 异常提示（五边形）
   | 'text' // 普通文本节点
+  // P1 图形库新增：论文流程图/结构图里的常见标准图元。
+  // 只加"类型 + 几何 + 配色"，不新建图种、不影响任何生成器，
+  // 因此旧项目文件打开后与以前完全一致。
+  | 'subprocess' // 子流程（矩形 + 左右竖线）
+  | 'database' // 数据库（圆柱）
+  | 'document' // 文档（底部波浪边矩形）
+  | 'manualInput' // 手动输入（顶边右倾）
+  | 'preparation' // 准备/循环（六边形）
+  | 'connector' // 连接点（小圆，跨页接续）
+  | 'annotation' // 注释（无填充文本框）
+  | 'swimlane' // 泳道（虚线分区容器）
+
+/** 连线走线方式；缺省按 orthogonal（旧行为，旧项目文件没有这个字段） */
+export type EdgeRouting = 'orthogonal' | 'straight' | 'curved'
+
+/**
+ * 单个节点的可选样式覆盖（P1 属性面板 / 格式刷）。
+ * 字段缺省即"跟随主题配色"，所以旧项目文件不需要任何迁移。
+ */
+export interface NodeStyle {
+  fill?: string
+  stroke?: string
+  /** 描边宽度；缺省跟随主题的 STROKE_WIDTH */
+  strokeWidth?: number
+  /** 虚线的 dash 串，如 "6 4" */
+  dash?: string
+}
 
 export interface NodeData {
   /** 主键标记：attribute 节点为 boolean（下划线）；entity/table 节点为主键字段名列表 */
@@ -29,6 +56,12 @@ export interface NodeData {
   /** 附加样式（如边框颜色），可被 drawio 导出 */
   fillColor?: string
   strokeColor?: string
+  /**
+   * 增量合并的基准标签：生成器每次把"当时生成出来的写法"记在这里。
+   * 有了它才能区分「用户手工改过标签」（保留用户写法）与「数据源里的注释变了」
+   * （图应当跟随新数据），否则改了 SQL 注释图就再也跟不上。
+   */
+  sourceLabel?: string
   /** 备用扩展字段 */
   [key: string]: unknown
 }
@@ -54,6 +87,20 @@ export interface Node {
    * 合并时一律当作"用户自己的东西"保留下来。
    */
   sourceKey?: string
+  /**
+   * 所属组合 id（P1 组合）。同组节点一起选中、一起拖动。
+   * 用"扁平标记"而不是嵌套树：论文图里组合基本只有一层，
+   * 扁平结构让命中、撤销、导出、旧文件容错都不用递归。
+   */
+  groupId?: string
+  /** 层级：数值大的画在上面。缺省按数组顺序（与旧行为一致） */
+  zIndex?: number
+  /** 锁定：不可拖动、不可删除，避免误碰画好的部分 */
+  locked?: boolean
+  /** 隐藏：不参与渲染与命中，但保留在数据里（可随时显示回来） */
+  hidden?: boolean
+  /** 样式覆盖（缺省跟随主题） */
+  style?: NodeStyle
 }
 
 export type EdgeDirection = 'auto' | 'top' | 'right' | 'bottom' | 'left'
@@ -74,6 +121,13 @@ export interface Edge {
   dashed?: boolean
   /** 稳定业务标识，语义同 Node.sourceKey */
   sourceKey?: string
+  /**
+   * 显式折点。优先于自动路由：用户明确摆好的走线不该被避障逻辑改写。
+   * 生成器已经知道正确走线时也会直接给出（如用例图的"走廊"绕行）。
+   */
+  waypoints?: Array<{ x: number; y: number }>
+  /** 走线方式；缺省 orthogonal（旧行为） */
+  routing?: EdgeRouting
 }
 
 export type DiagramKind =
@@ -145,6 +199,23 @@ export interface DiagramSettings {
   usecaseH: number
   /** 用例图：双边模式 */
   dualSide: boolean
+  // ---- P1 画布交互（全部有默认值，旧项目文件缺这些字段时自动回落） ----
+  /** 网格吸附：拖动时把位置吸附到 GRID 的整数倍 */
+  snapToGrid: boolean
+  /** 参考线吸附：拖动时与其他节点的边/中线对齐并显示参考线 */
+  smartGuides: boolean
+  /**
+   * 空白左键拖动 = 平移（兼容旧版）。
+   * 缺省 false：空白拖动是框选（P1 的新默认），按住空格/中键仍然是平移。
+   * 老用户习惯改不掉时可以打开这个开关，行为与 v0.7 完全一致。
+   */
+  blankDragPan: boolean
+  /** 显示画布标尺 */
+  showRuler: boolean
+  /** 显示右下角小地图 */
+  showMinimap: boolean
+  /** 网格吸附步长（世界坐标像素） */
+  gridSize: number
 }
 
 export const DEFAULT_SETTINGS: DiagramSettings = {
@@ -175,7 +246,13 @@ export const DEFAULT_SETTINGS: DiagramSettings = {
   roleH: 84,
   usecaseW: 148,
   usecaseH: 62,
-  dualSide: false
+  dualSide: false,
+  snapToGrid: false,
+  smartGuides: true,
+  blankDragPan: false,
+  showRuler: false,
+  showMinimap: false,
+  gridSize: 24
 }
 
 export interface Diagram {

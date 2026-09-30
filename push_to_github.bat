@@ -8,7 +8,17 @@ REM  GitHub repository (edit this line if it changes)
 REM ============================================================
 set "REPO_URL=https://github.com/x24912/sheji.git"
 set "BRANCH=main"
-set "COMMIT_MSG=feat: v0.5.0 UI beautification, layout polish, stability fixes"
+
+REM Commit message: derived from the real version in package.json.
+REM Override it by passing a message when you run this file, e.g.
+REM   push_to_github.bat "fix: something"
+REM (This used to be hard-coded to the v0.5.0 text, so a one-click push
+REM  labelled every later release with a v0.5.0 message.)
+set "APP_VERSION="
+for /f "delims=" %%v in ('node -p "require('./package.json').version" 2^>nul') do set "APP_VERSION=%%v"
+if not defined APP_VERSION set "APP_VERSION=unknown"
+set "COMMIT_MSG=%~1"
+if not defined COMMIT_MSG set "COMMIT_MSG=chore: v%APP_VERSION% sync source"
 
 where git >nul 2>nul
 if errorlevel 1 (

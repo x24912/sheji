@@ -4,7 +4,7 @@ cd /d "%~dp0"
 title Diagram Studio - typecheck / test / package
 echo.
 echo ============================================================
-echo   Diagram Studio v0.5.0 - rebuild and test
+echo   Diagram Studio v0.8.0 - rebuild and test
 echo   (close the running application first!)
 echo ============================================================
 echo.
@@ -29,7 +29,7 @@ echo   Finished. Files in the dist folder:
 echo ============================================================
 dir /b "dist\*.exe"
 echo.
-echo Copy the portable exe (version 0.5.0) from dist to the Desktop
+echo Copy the portable exe (version 0.8.0) from dist to the Desktop
 echo to replace the old desktop copy of the application.
 echo.
 pause

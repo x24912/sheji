@@ -345,12 +345,71 @@ export function placeEdgeLabels(
   return result
 }
 
-/** 从 Edge 构建路由所需的输入；生成器已给出显式折点时优先采用 */
+/**
+ * 从 Edge 构建路由所需的输入；生成器已给出显式折点时优先采用。
+ *
+ * 优先级是刻意排成这样的：
+ *  1. `points`（生成器算好的整条走线，如用例图的"走廊"绕行）——最可信，原样使用；
+ *  2. `waypoints`（用户摆出来的折点）——端点仍求形状边界交点，中间段照用户的意思走。
+ *     用户明确摆好的走线绝不能被避障逻辑改写，否则"拖了折点又被弹回去"；
+ *  3. `routing` 为直线/曲线——只取两个边界交点，弯曲交给 pathStraight / pathCurve；
+ *  4. 其余（含缺省、含旧项目文件里没有 routing 的边）——原有正交避障路由。
+ */
 export function edgeRouteFor(edge: Edge, from: Node, to: Node, obstacles: Node[]): Pt[] {
   if (edge.points && edge.points.length >= 2) return edge.points.map((p) => ({ x: p.x, y: p.y }))
+  // 折点可能被手工改坏（NaN/Infinity 会让整条 path 的 d 变成非法值，连线直接消失），
+  // 先过滤；活下来的不足 2 个就当作没设过折点，继续走后面的走线方式判断。
+  const wps: Pt[] = (edge.waypoints ?? []).filter(
+    (p): p is Pt => !!p && Number.isFinite(p.x) && Number.isFinite(p.y)
+  )
+  if (wps.length >= 2) {
+    // 端点朝向不另算一次「按下方向」：boundaryPoint 直接朝第一个折点求边界交点，
+    // 与自动路由同一套数学，也省得 direction 与折点打架时出现两种结果。
+    const a = boundaryPoint(from, { x: wps[0].x, y: wps[0].y })
+    const b = boundaryPoint(to, { x: wps[wps.length - 1].x, y: wps[wps.length - 1].y })
+    // 折点本身也可能被摆到节点里，那时端点交点会退化成节点中心，
+    // 与自动路由里 clipPolylineEnds 的处理完全一致，不必特殊对待。
+    if (allFinitePt(a) && allFinitePt(b)) return [a, ...wps.map((p) => ({ x: p.x, y: p.y })), b]
+  }
+  // 直线与曲线都只要两个边界交点（pathStraight / pathCurve 负责渲染），
+  // 因此这里刻意不做避障：用户选了直线/曲线，就该看到一条直的/顺的线。
+  if (edge.routing === 'straight') {
+    return [boundaryPoint(from, to), boundaryPoint(to, from)]
+  }
+  if (edge.routing === 'curved') {
+    /**
+     * 曲线必须在两端之间**补一个中间点**。
+     *
+     * 只给两个点的话，Catmull-Rom 会退化成一条直线段 ——
+     * 用户点了"曲线"却得到一条直线，这个开关等于摆设。
+     * 中间点沿垂直于连线的方向外拱，弧度取弦长的 15%（上限 60），
+     * 这样近距离的小箭头不会被甩出夸张的大弧，长连线又能明显看出是弯的。
+     */
+    const a = boundaryPoint(from, to)
+    const b = boundaryPoint(to, from)
+    return [a, curvedMidpoint(a, b), b]
+  }
   const fd: EdgeDirection = edge.direction?.from && edge.direction.from !== 'auto' ? edge.direction.from : 'auto'
   const td: EdgeDirection = edge.direction?.to && edge.direction.to !== 'auto' ? edge.direction.to : 'auto'
   return routeEdge(from, to, fd, td, obstacles)
+}
+
+/**
+ * 曲线走线的中间控制点：取弦中点再沿法线外拱。
+ *
+ * 取固定的 15% 弦长（上限 60px）而不是固定像素：短连线的弧度不至于夸张，
+ * 长连线的弯曲又能一眼看出来。方向取 (dy, -dx)，保证结果确定、可断言。
+ */
+function curvedMidpoint(a: Pt, b: Pt): Pt {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const len = Math.hypot(dx, dy)
+  if (len < 1e-6) return { x: a.x, y: a.y }
+  const bow = Math.min(len * 0.15, 60)
+  return {
+    x: (a.x + b.x) / 2 + (dy / len) * bow,
+    y: (a.y + b.y) / 2 - (dx / len) * bow
+  }
 }
 
 /** 判断两个节点相对方向（用于"自动"连线方向） */
@@ -401,6 +460,68 @@ export function edgePath(
 }
 
 const fix = (n: number): number => Math.round(n * 100) / 100
+
+/** 坐标点是否有效（NaN/Infinity 会让整条 path 的 d 变成非法值，连线直接消失） */
+function allFinitePt(p: Pt | undefined | null): p is Pt {
+  return !!p && Number.isFinite(p.x) && Number.isFinite(p.y)
+}
+
+/**
+ * 折线（直线段相连，无圆角）。用于「直线」走线。
+ *
+ * 与 pathD(points, 0) 的区别只在语义：pathD 是为正交折线准备的，
+ * 这里明确表达"就是一条直线段序列"，调用点读起来不必猜 cornerRadius 该给几。
+ */
+export function pathStraight(points: Pt[]): string {
+  const valid = points.filter(allFinitePt)
+  if (valid.length === 0) return ''
+  let d = `M ${fix(valid[0].x)} ${fix(valid[0].y)}`
+  for (let i = 1; i < valid.length; i++) d += ` L ${fix(valid[i].x)} ${fix(valid[i].y)}`
+  return d
+}
+
+/**
+ * 平滑曲线路径（Catmull-Rom 转三次贝塞尔）。
+ *
+ * 用途是「曲线」走线。要求：曲线必须**精确穿过每一个输入点** ——
+ * 端点吸附在形状边界上，如果曲线只是"大致靠近"端点，视觉上就会脱开。
+ * Catmull-Rom 正好满足这个性质，转成贝塞尔后由渲染器统一画 cubic。
+ *
+ * 控制点偏移量按 1/6 段长夹取（tension），这样两个几乎重合的点
+ * 不会算出巨大的控制点、把曲线甩出一个大圈。
+ */
+export function pathCurve(points: Pt[]): string {
+  const p = points.filter(allFinitePt)
+  if (p.length === 0) return ''
+  if (p.length === 1) return `M ${fix(p[0].x)} ${fix(p[0].y)}`
+  if (p.length === 2) return `M ${fix(p[0].x)} ${fix(p[0].y)} L ${fix(p[1].x)} ${fix(p[1].y)}`
+
+  const TENSION = 1 / 6
+  let d = `M ${fix(p[0].x)} ${fix(p[0].y)}`
+  for (let i = 0; i < p.length - 1; i++) {
+    // 端点处把首尾虚化一份，使曲线在两端同样平滑（标准做法）
+    const p0 = p[i - 1] ?? p[i]
+    const p1 = p[i]
+    const p2 = p[i + 1]
+    const p3 = p[i + 2] ?? p[i + 1]
+    // 控制点 = 当前点 + 切线方向 * 段长 * tension，并按段长夹取防止过冲
+    const seg = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+    const lim = seg * TENSION * 2
+    const clamp = (vx: number, vy: number): Pt => {
+      const len = Math.hypot(vx, vy)
+      if (len < 1e-9) return { x: 0, y: 0 }
+      const k = Math.min(len, lim) / len
+      return { x: vx * k, y: vy * k }
+    }
+    const c1 = clamp((p2.x - p0.x) * TENSION, (p2.y - p0.y) * TENSION)
+    const c2 = clamp((p3.x - p1.x) * TENSION, (p3.y - p1.y) * TENSION)
+    d +=
+      ` C ${fix(p1.x + c1.x)} ${fix(p1.y + c1.y)}` +
+      ` ${fix(p2.x - c2.x)} ${fix(p2.y - c2.y)}` +
+      ` ${fix(p2.x)} ${fix(p2.y)}`
+  }
+  return d
+}
 
 /**
  * 折线路径 d 属性。

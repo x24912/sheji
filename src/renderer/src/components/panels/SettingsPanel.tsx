@@ -57,11 +57,21 @@ function NumInput({
   )
 }
 
-function Toggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }): JSX.Element {
+/** 开关。`name` 会落到 data-setting 上，供自动化脚本按名字稳定开关（与 data-shape-type 同一约定） */
+function Toggle({
+  value,
+  onChange,
+  name
+}: {
+  value: boolean
+  onChange: (v: boolean) => void
+  name?: string
+}): JSX.Element {
   return (
     <input
       type="checkbox"
       checked={value}
+      data-setting={name}
       onChange={(e) => onChange(e.target.checked)}
       style={{ width: 16, height: 16, cursor: 'pointer' }}
     />
@@ -297,7 +307,24 @@ function SettingsPanelImpl({ onApply }: SettingsPanelProps): JSX.Element {
 
       <Section title="画布交互">
         <Row label="固定布局（禁止拖拽）">
-          <Toggle value={s.fixedLayout} onChange={(v) => update({ fixedLayout: v })} />
+          <Toggle name="fixedLayout" value={s.fixedLayout} onChange={(v) => update({ fixedLayout: v })} />
+        </Row>
+        <Row label="智能参考线（对齐显示红线）">
+          <Toggle name="smartGuides" value={s.smartGuides} onChange={(v) => update({ smartGuides: v })} />
+        </Row>
+        <Row label="吸附网格">
+          <Toggle name="snapToGrid" value={s.snapToGrid} onChange={(v) => update({ snapToGrid: v })} />
+        </Row>
+        {/* 兼容开关：v0.7 及以前"空白左键拖动"就是平移画布，
+            P1 改成了框选。老用户肌肉记忆改不过来时可以打开这个回到旧行为。 */}
+        <Row label="空白拖动=平移（兼容旧版）">
+          <Toggle name="blankDragPan" value={s.blankDragPan} onChange={(v) => update({ blankDragPan: v })} />
+        </Row>
+        <Row label="显示标尺">
+          <Toggle name="showRuler" value={s.showRuler} onChange={(v) => update({ showRuler: v })} />
+        </Row>
+        <Row label="显示小地图">
+          <Toggle name="showMinimap" value={s.showMinimap} onChange={(v) => update({ showMinimap: v })} />
         </Row>
       </Section>
 

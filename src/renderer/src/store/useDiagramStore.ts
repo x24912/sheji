@@ -1,11 +1,26 @@
 import { create } from 'zustand'
-import type { Diagram, DiagramKind, DiagramSettings, Edge, EdgeDirection, Node } from '../types/diagram'
+import type { Diagram, DiagramKind, DiagramSettings, Edge, EdgeDirection, EdgeRouting, Node, NodeStyle } from '../types/diagram'
 import { DEFAULT_SETTINGS, createDiagram } from '../types/diagram'
 import { AUTOSAVE_INTERVAL, writeAutoSave } from './autoSave'
+import { alignNodes, distributeNodes, expandByGroup, type AlignKind, type DistributeKind } from '../utils/align'
 
 interface Snapshot {
   diagrams: Record<string, Diagram>
   activeKind: DiagramKind
+}
+
+/** 剪贴板：复制/剪切下来的节点与连线（只带两端都在选区内的边） */
+export interface Clipboard {
+  nodes: Node[]
+  /** from/to 用的是剪贴板内部的临时 id，粘贴时才映射成新 id */
+  edges: Edge[]
+}
+
+/** 相对某个锚点的坐标补丁 */
+export interface NodePatch {
+  id: string
+  x: number
+  y: number
 }
 
 interface DiagramStore {
@@ -16,6 +31,8 @@ interface DiagramStore {
   future: Snapshot[]
   /** 上次自动保存的时间戳（0 表示还没保存过） */
   lastAutoSaveAt: number
+  /** 剪贴板。不参与撤销：它本身不是图内容 */
+  clipboard: Clipboard | null
 
   setActiveKind: (kind: DiagramKind) => void
   getActiveDiagram: () => Diagram
@@ -25,14 +42,21 @@ interface DiagramStore {
   /** 更新当前图参数（实时生效，不入历史） */
   updateSettings: (patch: Partial<DiagramSettings>) => void
   addNode: (node: Node) => void
+  /** 批量新增（粘贴/复制拖动用），只写一条历史 */
+  addNodes: (nodes: Node[], edges?: Edge[], selectThem?: boolean) => void
   updateNode: (id: string, patch: Partial<Node>) => void
   moveNode: (id: string, x: number, y: number) => void
-  /** 删除选中项：节点（连带其连线）或连线本身 */
+  /** 批量移动（多选/整组拖动）。不自己写历史——手势首帧会 commit */
+  moveMany: (moves: NodePatch[]) => void
   removeItems: (ids: string[]) => void
   addEdge: (edge: Edge) => void
   updateEdge: (id: string, patch: Partial<Edge>) => void
   removeEdge: (id: string) => void
   setSelected: (ids: string[]) => void
+  /** 把选区扩展到"包含同组节点"（组合后一起拖动/删除的关键） */
+  expandSelection: () => void
+  /** Ctrl+A：选中所有可见且未锁定的节点 */
+  selectAll: () => void
   undo: () => void
   redo: () => void
   /** 重置所有图（清空画布） */
@@ -42,6 +66,28 @@ interface DiagramStore {
   /** 崩溃恢复：从自动保存快照还原 */
   restoreAutoSave: (diagrams: Record<string, Diagram>, activeKind: DiagramKind) => void
   exportAll: () => Record<string, Diagram>
+
+  // ---- P1 编辑能力 ----
+  /** 对齐选中节点（以选区包围盒为基准） */
+  align: (kind: AlignKind) => void
+  /** 等距分布选中节点 */
+  distribute: (kind: DistributeKind) => void
+  /** 组合选中节点 */
+  group: () => void
+  /** 解除组合 */
+  ungroup: () => void
+  /** 层级：置顶 / 置底 / 上移一层 / 下移一层 */
+  order: (how: 'front' | 'back' | 'forward' | 'backward') => void
+  /** 设置节点的样式覆盖（属性面板 / 格式刷）；style=null 表示恢复主题 */
+  setNodeStyle: (ids: string[], style: NodeStyle | null) => void
+  /** 批量设置任意节点字段（锁定 / 隐藏等） */
+  patchNodes: (ids: string[], patch: Partial<Node>) => void
+  /** 复制选中项到剪贴板；cut=true 时为剪切 */
+  copySelection: (cut?: boolean) => void
+  /** 粘贴到当前图，返回新节点 id */
+  paste: () => string[]
+  /** 原地复制并偏移（Ctrl+D），返回新节点 id */
+  duplicateSelection: (dx?: number, dy?: number) => string[]
 }
 
 /**
@@ -55,6 +101,8 @@ function snapshotOf(s: DiagramStore): Snapshot {
 }
 
 const MAX_HISTORY = 100
+/** 粘贴 / 复制的默认偏移，避免副本与原件完全重叠而"看不到效果" */
+export const PASTE_OFFSET = 24
 
 const KIND_TITLES: Record<DiagramKind, string> = {
   erTotal: 'E-R 总图',
@@ -81,8 +129,20 @@ const NODE_TYPES = new Set<string>([
   'decision',
   'io',
   'exception',
-  'text'
+  'text',
+  // P1 图形库新增的 8 种。必须登记，否则项目文件里这些类型会在载入时
+  // 被打回 entity（sanitizeNodes 走白名单），表现为"存了再打开就变形"。
+  'subprocess',
+  'database',
+  'document',
+  'manualInput',
+  'preparation',
+  'connector',
+  'annotation',
+  'swimlane'
 ])
+
+const ROUTINGS = new Set<string>(['orthogonal', 'straight', 'curved'])
 
 /** 只保留与默认值同类型（或可安全转成数字）的字段，防止手工改坏的项目文件带崩渲染层 */
 function sanitizeSettings(raw: unknown): DiagramSettings {
@@ -99,6 +159,28 @@ function sanitizeSettings(raw: unknown): DiagramSettings {
     }
   }
   return merged as unknown as DiagramSettings
+}
+
+/** 样式覆盖：只接受合法颜色/dash 串与有限数字，其余忽略（不给渲染层塞脏值） */
+export function sanitizeStyle(raw: unknown): NodeStyle | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const s = raw as Record<string, unknown>
+  const out: NodeStyle = {}
+  for (const key of ['fill', 'stroke', 'dash'] as const) {
+    const v = s[key]
+    if (typeof v === 'string' && v.length > 0 && v.length <= 64) out[key] = v
+  }
+  if (Number.isFinite(s.strokeWidth)) out.strokeWidth = Number(s.strokeWidth)
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** 坐标数组校验：折点被改坏会让整条 path 的 d 变成非法值、连线直接消失 */
+export function finitePoints(v: unknown): Array<{ x: number; y: number }> {
+  if (!Array.isArray(v)) return []
+  return v.filter(
+    (p): p is { x: number; y: number } =>
+      !!p && typeof p === 'object' && Number.isFinite((p as { x?: unknown }).x) && Number.isFinite((p as { y?: unknown }).y)
+  )
 }
 
 /** 丢弃结构损坏的节点（缺 id / 坐标非数字），避免渲染层读到 undefined 白屏 */
@@ -124,7 +206,13 @@ function sanitizeNodes(raw: unknown[]): Node[] {
       fixed: n.fixed === true,
       // sourceKey 必须原样保留：它是增量合并的"身份证"，
       // 一旦在保存/载入的途中被丢掉，重新生成就会退化成"全部覆盖"。
-      sourceKey: typeof n.sourceKey === 'string' && n.sourceKey ? n.sourceKey : undefined
+      sourceKey: typeof n.sourceKey === 'string' && n.sourceKey ? n.sourceKey : undefined,
+      // P1 字段同理：漏掉任何一个都会表现为"存了再打开就丢了"（sourceKey 踩过这个坑）
+      groupId: typeof n.groupId === 'string' && n.groupId ? n.groupId : undefined,
+      zIndex: Number.isFinite(n.zIndex) ? Number(n.zIndex) : undefined,
+      locked: n.locked === true ? true : undefined,
+      hidden: n.hidden === true ? true : undefined,
+      style: sanitizeStyle(n.style)
     })
   }
   return out
@@ -152,17 +240,19 @@ function sanitizeEdges(raw: unknown[], nodeIds: Set<string>): Edge[] {
       direction = { from, to }
     }
     // 显式折点也可能被改坏：只保留坐标有效的点，少于 2 个就当它不存在（回落到自动路由）
-    let points: Edge['points']
-    if (Array.isArray(e.points)) {
-      const valid = e.points.filter(
-        (p): p is { x: number; y: number } =>
-          !!p && typeof p === 'object' &&
-          Number.isFinite((p as { x?: unknown }).x) &&
-          Number.isFinite((p as { y?: unknown }).y)
-      )
-      if (valid.length >= 2) points = valid
-    }
-    out.push({ ...(e as Edge), id: e.id, from: e.from, to: e.to, direction, points })
+    const points = finitePoints(e.points)
+    const waypoints = finitePoints(e.waypoints)
+    const routing = typeof e.routing === 'string' && ROUTINGS.has(e.routing) ? (e.routing as EdgeRouting) : undefined
+    out.push({
+      ...(e as Edge),
+      id: e.id,
+      from: e.from,
+      to: e.to,
+      direction,
+      points: points.length >= 2 ? points : undefined,
+      waypoints: waypoints.length >= 2 ? waypoints : undefined,
+      routing
+    })
   }
   return out
 }
@@ -174,6 +264,16 @@ function emptyDiagrams(): Record<string, Diagram> {
   return out
 }
 
+/**
+ * 层级排序：有 zIndex 的按它排，没有的保持数组原顺序。
+ * 关键是"整张图都没设过 zIndex 时原样返回"——旧项目文件的节点数组顺序
+ * 就是它的绘制顺序，重排会让老图叠放关系发生变化。
+ */
+export function sortByZ(nodes: Node[]): Node[] {
+  if (!nodes.some((n) => n.zIndex !== undefined)) return nodes
+  return [...nodes].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))
+}
+
 export const useDiagramStore = create<DiagramStore>()((set, get) => ({
   diagrams: emptyDiagrams(),
   activeKind: 'erTotal',
@@ -181,6 +281,7 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
   past: [],
   future: [],
   lastAutoSaveAt: 0,
+  clipboard: null,
 
   setActiveKind: (kind) => {
     // 切换标签只是查看视角，不进历史，避免 Ctrl+Z 出现“点了没反应”的空操作
@@ -225,6 +326,20 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
     })
   },
 
+  addNodes: (nodes, edges, selectThem = true) => {
+    if (nodes.length === 0) return
+    const s = get()
+    const d = s.getActiveDiagram()
+    get().commit()
+    set({
+      diagrams: {
+        ...s.diagrams,
+        [d.kind]: { ...d, nodes: [...d.nodes, ...nodes], edges: [...d.edges, ...(edges ?? [])] }
+      },
+      selectedIds: selectThem ? nodes.map((n) => n.id) : s.selectedIds
+    })
+  },
+
   updateNode: (id, patch) => {
     const s = get()
     const d = s.getActiveDiagram()
@@ -262,10 +377,28 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
     })
   },
 
+  moveMany: (moves) => {
+    if (moves.length === 0) return
+    const s = get()
+    const d = s.getActiveDiagram()
+    const byId = new Map(moves.map((m) => [m.id, m]))
+    let changed = false
+    const nodes = d.nodes.map((n) => {
+      const m = byId.get(n.id)
+      if (!m || (n.x === m.x && n.y === m.y)) return n
+      changed = true
+      return { ...n, x: m.x, y: m.y }
+    })
+    // 一次拖动只换一次 nodes 引用：拖 20 个节点也只写一遍不可变数据
+    if (!changed) return
+    set({ diagrams: { ...s.diagrams, [d.kind]: { ...d, nodes } } })
+  },
+
   removeItems: (ids) => {
     const s = get()
     const d = s.getActiveDiagram()
-    const idSet = new Set(ids)
+    // 组合整体删除：删一个成员等于删整组，否则会留下"半个组合"
+    const idSet = new Set(expandByGroup(d.nodes, ids))
     const nodeIds = new Set(d.nodes.filter((n) => idSet.has(n.id)).map((n) => n.id))
     const edgeIds = new Set(d.edges.filter((e) => idSet.has(e.id)).map((e) => e.id))
     if (nodeIds.size === 0 && edgeIds.size === 0) return
@@ -331,6 +464,19 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
 
   setSelected: (ids) => set({ selectedIds: ids }),
 
+  expandSelection: () => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const next = expandByGroup(d.nodes, s.selectedIds)
+    if (next.length !== s.selectedIds.length) set({ selectedIds: next })
+  },
+
+  selectAll: () => {
+    const d = get().getActiveDiagram()
+    // 锁定节点不选：它的语义就是"别碰我"，框进来会让人以为可以一起拖
+    set({ selectedIds: d.nodes.filter((n) => !n.hidden && !n.locked).map((n) => n.id) })
+  },
+
   undo: () => {
     const s = get()
     if (s.past.length === 0) return
@@ -377,7 +523,232 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
     set({ diagrams: normalized, activeKind: kind, selectedIds: [], past: [], future: [] })
   },
 
-  exportAll: () => get().diagrams
+  exportAll: () => get().diagrams,
+
+  /* ================= P1 编辑能力 ================= */
+
+  align: (kind) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    // 锁定 / 隐藏的节点不参与对齐：它们要么不该动，要么看不见
+    const picked = d.nodes.filter((n) => s.selectedIds.includes(n.id) && !n.locked && !n.hidden)
+    if (picked.length < 2) return
+    const byId = new Map(picked.map((n) => [n.id, n]))
+    // 只保留真的会动的节点：对齐到自身当前位置的操作不该产生空的撤销条目
+    const moves = alignNodes(picked, kind).filter((p) => {
+      const n = byId.get(p.id)
+      return n && (n.x !== p.x || n.y !== p.y)
+    })
+    if (moves.length === 0) return
+    // 先 commit 再批量落库：整次对齐只占一条撤销记录
+    get().commit()
+    get().moveMany(moves)
+  },
+
+  distribute: (kind) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const picked = d.nodes.filter((n) => s.selectedIds.includes(n.id) && !n.locked && !n.hidden)
+    if (picked.length < 3) return
+    const byId = new Map(picked.map((n) => [n.id, n]))
+    const moves = distributeNodes(picked, kind).filter((p) => {
+      const n = byId.get(p.id)
+      return n && (n.x !== p.x || n.y !== p.y)
+    })
+    if (moves.length === 0) return
+    get().commit()
+    get().moveMany(moves)
+  },
+
+  group: () => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const picked = d.nodes.filter((n) => s.selectedIds.includes(n.id) && !n.hidden)
+    if (picked.length < 2) return
+    const gid = `g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+    const pickedIds = new Set(picked.map((n) => n.id))
+    get().commit()
+    set({
+      diagrams: {
+        ...s.diagrams,
+        [d.kind]: {
+          ...d,
+          // 已有组的节点保留原组："再组合一次"不该把上一组打散
+          nodes: d.nodes.map((n) => (pickedIds.has(n.id) && !n.groupId ? { ...n, groupId: gid } : n))
+        }
+      }
+    })
+  },
+
+  ungroup: () => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const groups = new Set(
+      d.nodes.filter((n) => s.selectedIds.includes(n.id) && n.groupId).map((n) => n.groupId as string)
+    )
+    if (groups.size === 0) return
+    get().commit()
+    set({
+      diagrams: {
+        ...s.diagrams,
+        [d.kind]: {
+          ...d,
+          nodes: d.nodes.map((n) => (n.groupId && groups.has(n.groupId) ? { ...n, groupId: undefined } : n))
+        }
+      }
+    })
+  },
+
+  order: (how) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const pickedIds = new Set(d.nodes.filter((n) => s.selectedIds.includes(n.id)).map((n) => n.id))
+    if (pickedIds.size === 0) return
+    // 首次改层级时把"数组顺序"固化成显式 zIndex：
+    // 否则没设过 zIndex 的节点排序后都算 0，会整体跳到最底层。
+    const nodes = d.nodes.map((n, i) => ({ ...n, zIndex: n.zIndex ?? i }))
+    const sorted = sortByZ(nodes)
+    const rest = sorted.filter((n) => !pickedIds.has(n.id))
+    const moving = sorted.filter((n) => pickedIds.has(n.id))
+
+    let next: Node[]
+    if (how === 'front') {
+      next = [...rest, ...moving]
+    } else if (how === 'back') {
+      next = [...moving, ...rest]
+    } else if (how === 'forward') {
+      next = [...sorted]
+      // 从下往上扫，避免相邻两个都被选中时互相挤掉对方的位置
+      for (let i = next.length - 2; i >= 0; i--) {
+        if (pickedIds.has(next[i].id) && !pickedIds.has(next[i + 1].id)) {
+          const tmp = next[i]
+          next[i] = next[i + 1]
+          next[i + 1] = tmp
+        }
+      }
+    } else {
+      next = [...sorted]
+      for (let i = 1; i < next.length; i++) {
+        if (pickedIds.has(next[i].id) && !pickedIds.has(next[i - 1].id)) {
+          const tmp = next[i]
+          next[i] = next[i - 1]
+          next[i - 1] = tmp
+        }
+      }
+    }
+    // 压实成 0..n-1，避免反复上下移之后序号越滚越大
+    const renumbered = next.map((n, i) => ({ ...n, zIndex: i }))
+    get().commit()
+    set({ diagrams: { ...s.diagrams, [d.kind]: { ...d, nodes: renumbered } } })
+  },
+
+  setNodeStyle: (ids, style) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const idSet = new Set(ids)
+    if (idSet.size === 0 || !d.nodes.some((n) => idSet.has(n.id))) return
+    get().commit()
+    set({
+      diagrams: {
+        ...s.diagrams,
+        [d.kind]: {
+          ...d,
+          nodes: d.nodes.map((n) => (idSet.has(n.id) ? { ...n, style: style === null ? undefined : { ...n.style, ...style } } : n))
+        }
+      }
+    })
+  },
+
+  patchNodes: (ids, patch) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const idSet = new Set(ids)
+    if (!d.nodes.some((n) => idSet.has(n.id))) return
+    get().commit()
+    set({
+      diagrams: {
+        ...s.diagrams,
+        [d.kind]: { ...d, nodes: d.nodes.map((n) => (idSet.has(n.id) ? { ...n, ...patch } : n)) }
+      }
+    })
+  },
+
+  copySelection: (cut = false) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const picked = d.nodes.filter((n) => s.selectedIds.includes(n.id))
+    if (picked.length === 0) return
+    const idSet = new Set(picked.map((n) => n.id))
+    // 只带走"两端都在选区里"的连线：连到选区外的边粘贴后端点不存在，是脏数据
+    const edges = d.edges.filter((e) => idSet.has(e.from) && idSet.has(e.to))
+    set({
+      clipboard: {
+        nodes: picked.map((n) => ({ ...n, data: n.data ? { ...n.data } : undefined })),
+        edges: edges.map((e) => ({ ...e }))
+      }
+    })
+    if (cut) get().removeItems(picked.map((n) => n.id))
+  },
+
+  paste: () => {
+    const src = get().clipboard
+    if (!src || src.nodes.length === 0) return []
+    const stamp = Date.now().toString(36)
+    // 每次粘贴另起一批新 id：连按三次 Ctrl+V 要得到三份独立副本，不能互相引用
+    const idMap = new Map<string, string>()
+    src.nodes.forEach((n) => idMap.set(n.id, `n-${stamp}-${idMap.size}-${Math.random().toString(36).slice(2, 6)}`))
+    const nodes: Node[] = src.nodes.map((n) => ({
+      ...n,
+      id: idMap.get(n.id) as string,
+      x: n.x + PASTE_OFFSET,
+      y: n.y + PASTE_OFFSET,
+      // 副本不是"生成器的节点"，也不继承原组合：
+      // 否则粘贴一个成员会把副本塞进原组，拖动时莫名跟着原件一起动
+      sourceKey: undefined,
+      groupId: undefined
+    }))
+    const edges: Edge[] = src.edges.map((e) => ({
+      ...e,
+      id: `e-${stamp}-${Math.random().toString(36).slice(2, 6)}`,
+      from: idMap.get(e.from) as string,
+      to: idMap.get(e.to) as string,
+      sourceKey: undefined
+    }))
+    get().addNodes(nodes, edges)
+    // 剪贴板里的内容也一并偏移，这样再按一次 Ctrl+V 会继续往右下错开而不是叠在同一处
+    set({ clipboard: { nodes: nodes.map((n) => ({ ...n, data: n.data ? { ...n.data } : undefined })), edges } })
+    return nodes.map((n) => n.id)
+  },
+
+  duplicateSelection: (dx = PASTE_OFFSET, dy = PASTE_OFFSET) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    const picked = d.nodes.filter((n) => s.selectedIds.includes(n.id))
+    if (picked.length === 0) return []
+    const idSet = new Set(picked.map((n) => n.id))
+    const stamp = Date.now().toString(36)
+    const idMap = new Map<string, string>()
+    picked.forEach((n) => idMap.set(n.id, `n-${stamp}-d${idMap.size}-${Math.random().toString(36).slice(2, 6)}`))
+    const nodes: Node[] = picked.map((n) => ({
+      ...n,
+      id: idMap.get(n.id) as string,
+      x: n.x + dx,
+      y: n.y + dy,
+      sourceKey: undefined,
+      groupId: undefined
+    }))
+    const edges: Edge[] = d.edges
+      .filter((e) => idSet.has(e.from) && idSet.has(e.to))
+      .map((e) => ({
+        ...e,
+        id: `e-${stamp}-d${Math.random().toString(36).slice(2, 6)}`,
+        from: idMap.get(e.from) as string,
+        to: idMap.get(e.to) as string,
+        sourceKey: undefined
+      }))
+    get().addNodes(nodes, edges)
+    return nodes.map((n) => n.id)
+  }
 }))
 
 /* ------------------------------------------------------------------ *

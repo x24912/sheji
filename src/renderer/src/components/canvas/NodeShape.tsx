@@ -13,13 +13,19 @@ import {
 } from '../../theme/theme'
 import {
   TABLE_HEADER_H,
+  connectorCircle,
+  cylinderPath,
   diamondPoints,
+  documentPath,
+  hexagonPoints,
   labelLayout,
+  manualInputPoints,
   parallelogramPoints,
   pentagonPoints,
   pointsToString,
   shapeSpec,
-  stickmanParts
+  stickmanParts,
+  subprocessBars
 } from '../../theme/shapeRegistry'
 import { wrapTextByWidth } from '../../utils/text'
 
@@ -85,13 +91,21 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
   const { x, y, w, h } = node
   const theme = nodeTheme(node.type)
   const spec = shapeSpec(node.type)
-  const stroke = selected ? SELECT_COLOR : theme.stroke
-  const strokeW = selected ? 2 : STROKE_WIDTH
+  /**
+   * 样式覆盖（P1）：属性面板与格式刷写的是 node.style。
+   * 缺省时完全走主题，所以旧项目文件的渲染结果一个像素都不会变。
+   * 描边宽度只在"用户显式设过"时才覆盖 —— 否则选中态的加粗会被用户样式压掉，
+   * 用户就看不到自己选中了什么。
+   */
+  const st = node.style
+  const stroke = selected ? SELECT_COLOR : (st?.stroke ?? theme.stroke)
+  const strokeW = selected ? 2 : (st?.strokeWidth ?? STROKE_WIDTH)
   const common = {
-    fill: theme.fill,
+    fill: st?.fill ?? theme.fill,
     stroke,
     strokeWidth: strokeW,
     strokeLinejoin: 'round' as const,
+    strokeDasharray: st?.dash,
     filter: spec.shadow ? `url(#${SHADOW_FILTER_ID})` : undefined
   }
   /** 选中光晕：不同形状各用各的轮廓，椭圆形状用椭圆光晕 */
@@ -138,6 +152,33 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         return <polygon points={pointsToString(parallelogramPoints(node))} {...common} />
       case 'pentagon':
         return <polygon points={pointsToString(pentagonPoints(node))} {...common} />
+      case 'hexagon':
+        return <polygon points={pointsToString(hexagonPoints(node))} {...common} />
+      case 'cylinder':
+        // cylinderPath 的 d 已含两段子路径（外轮廓 + 顶盖下半弧），单条 path 即可；
+        // 顶盖弧不再单独描边，否则选中态会出现"半截蓝半截灰"的割裂感
+        return <path d={cylinderPath(node)} {...common} />
+      case 'document':
+        return <path d={documentPath(node)} {...common} />
+      case 'manualInput':
+        return <polygon points={pointsToString(manualInputPoints(node))} {...common} />
+      case 'subprocess': {
+        // 竖线固定用主题色细描边（不跟随选中态加粗）：外框已经承担了选中反馈，
+        // 内线再加粗会让 8px 圆角框看起来像"三层框"
+        const bars = subprocessBars(node)
+        return (
+          <g>
+            <rect x={x} y={y} width={w} height={h} rx={spec.radius} {...common} />
+            <line x1={bars.leftX} y1={y} x2={bars.leftX} y2={y + h} stroke={theme.stroke} strokeWidth={1} />
+            <line x1={bars.rightX} y1={y} x2={bars.rightX} y2={y + h} stroke={theme.stroke} strokeWidth={1} />
+          </g>
+        )
+      }
+      case 'connector': {
+        // 连接点：只有一个居中小圆，几何全交给 registry，避免半径算法与导出各写一份
+        const c = connectorCircle(node)
+        return <circle cx={c.cx} cy={c.cy} r={c.r} {...common} />
+      }
       case 'boundary':
         return (
           <rect

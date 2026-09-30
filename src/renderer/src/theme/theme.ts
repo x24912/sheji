@@ -44,7 +44,16 @@ export const NODE_THEMES: Record<string, NodeTheme> = {
   decision: T('#fff7e8', '#d68b1f'),
   io: T('#f3ecff', '#7c3aed'),
   exception: T('#fdeceb', '#dc3d43'),
-  text: T('none', 'none')
+  text: T('none', 'none'),
+  // P1 图形库新增（配色刻意留在同一低饱和家族里，保证黑白打印仍有层次）
+  subprocess: T('#e8f1ff', '#2f6feb'),
+  database: T('#eef2ff', '#4c6ef5'),
+  document: T('#f1f5f9', '#64748b'),
+  manualInput: T('#f3ecff', '#7c3aed'),
+  preparation: T('#fff7e8', '#d68b1f'),
+  connector: T('#ffffff', '#475569'),
+  annotation: T('none', 'none'),
+  swimlane: T('#f8fafc', '#94a3b8')
 }
 
 const FALLBACK = T('#ffffff', '#64748b')

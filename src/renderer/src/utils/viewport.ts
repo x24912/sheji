@@ -22,12 +22,15 @@ export const DEFAULT_VIEWPORT: ViewportState = { scale: 1, tx: 60, ty: 60 }
 
 /** 节点包围盒；无节点返回 null */
 export function nodesBounds(nodes: Node[]): Bounds | null {
-  if (nodes.length === 0) return null
+  // 隐藏节点不参与包围盒：否则"适应窗口"会把视口缩到一张看不见的图上。
+  // 全被隐藏时退回 null，与"空画布"同一条路径。
+  const live = nodes.filter((n) => !n.hidden)
+  if (live.length === 0) return null
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  for (const n of nodes) {
+  for (const n of live) {
     const x = Number.isFinite(n.x) ? n.x : 0
     const y = Number.isFinite(n.y) ? n.y : 0
     const w = Number.isFinite(n.w) ? n.w : 0

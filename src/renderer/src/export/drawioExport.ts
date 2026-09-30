@@ -36,6 +36,23 @@ function nodeStyle(node: Node): string {
       return base + 'dashed=1;html=1;whiteSpace=wrap;'
     case 'table':
       return base + 'swimlane;childLayout=stackLayout;horizontal=1;startSize=26;'
+    // ---- P1 图形库新增：映射到 draw.io 的标准图元，打开后还能继续精修 ----
+    case 'subprocess':
+      return base + 'shape=process;whiteSpace=wrap;'
+    case 'database':
+      return base + 'shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=15;'
+    case 'document':
+      return base + 'shape=document;boundedLbl=1;size=0.22;'
+    case 'manualInput':
+      return base + 'shape=manualInput;size=15;'
+    case 'preparation':
+      return base + 'shape=hexagon;perimeter=hexagonPerimeter2;fixedSize=1;size=15;'
+    case 'connector':
+      return base + 'ellipse;aspect=fixed;'
+    case 'annotation':
+      return 'text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;'
+    case 'swimlane':
+      return base + 'swimlane;horizontal=1;startSize=26;dashed=1;'
     case 'text':
       return 'text;html=1;align=left;verticalAlign=middle;'
     default:
@@ -84,8 +101,17 @@ export function diagramToDrawio(diagram: Diagram): string {
       .join('')
     const dashed = e.dashed || e.branch === 'include' || e.branch === 'extend' ? 'dashed=1;' : ''
     const label = e.cardinality ?? e.label ?? e.branch ?? ''
+    // 走线方式：draw.io 的曲线就是 orthogonalLoop=0 + curved=1，直线则完全不要 edgeStyle。
+    // 折点照旧按显式路径点带过去 —— P2 会真正写 waypoints，现在先把通路铺好。
+    const routing = e.routing ?? 'orthogonal'
+    const edgeStyle =
+      routing === 'straight'
+        ? `${dashed}rounded=0;`
+        : routing === 'curved'
+          ? `edgeStyle=orthogonalEdgeStyle;rounded=0;curved=1;jettySize=auto;${dashed}`
+          : `edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;${dashed}`
     cells.push(
-      `<mxCell id="${id}" value="${esc(label)}" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;${dashed}" edge="1" parent="1" source="${nodeCell.get(e.from)}" target="${nodeCell.get(e.to)}"><mxGeometry relative="1" as="geometry">${innerPoints ? `<Array as="points">${innerPoints}</Array>` : ''}</mxGeometry></mxCell>`
+      `<mxCell id="${id}" value="${esc(label)}" style="${edgeStyle}" edge="1" parent="1" source="${nodeCell.get(e.from)}" target="${nodeCell.get(e.to)}"><mxGeometry relative="1" as="geometry">${innerPoints ? `<Array as="points">${innerPoints}</Array>` : ''}</mxGeometry></mxCell>`
     )
   }
 

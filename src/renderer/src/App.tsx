@@ -4,6 +4,8 @@ import InputPanel, { EMPTY_INPUTS, type Inputs } from './components/panels/Input
 import SettingsPanel from './components/panels/SettingsPanel'
 import SettingsModal from './components/panels/SettingsModal'
 import AiModal from './components/panels/AiModal'
+import ShapeLibrary from './components/panels/ShapeLibrary'
+import type { ShapeDef } from './components/panels/shapeDefs'
 import { useDiagramStore, flushAutoSave, markAutoSaved } from './store/useDiagramStore'
 import { applyGenerateMode, type MergeMode } from './store/mergeDiagram'
 import { clearAutoSave, formatSavedAt, hasContent, readAutoSave } from './store/autoSave'
@@ -55,6 +57,10 @@ export default function App(): JSX.Element {
   const [recover, setRecover] = useState<{ savedAt: number } | null>(null)
   /** 生成方式：默认增量合并，保住手工改过的文字与摆好的位置 */
   const [mergeMode, setMergeMode] = useState<MergeMode>('merge')
+  /** 左栏页签：数据源（原有输入）/ 图形库 */
+  const [leftTab, setLeftTab] = useState<'source' | 'shapes'>('source')
+  /** 图形库里选中的"待放置"形状 */
+  const [pendingShape, setPendingShape] = useState<ShapeDef | null>(null)
 
   // ---- 崩溃恢复：启动时看看有没有自动保存的快照 ----
   useEffect(() => {
@@ -325,7 +331,7 @@ export default function App(): JSX.Element {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* ===== 顶部工具栏 ===== */}
       <div style={toolbarStyle}>
-        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.7.0</strong>
+        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.8.0</strong>
         <div style={{ display: 'flex', gap: 4 }}>
           {KINDS.map((k) => (
             <button
@@ -442,17 +448,69 @@ export default function App(): JSX.Element {
 
       {/* ===== 主体三栏 ===== */}
       <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        {/* 左栏：输入区 */}
-        <div style={{ width: 360, minWidth: 300, background: '#fff', borderRight: '1px solid #e3e6ea', overflowY: 'auto' }}>
-          <InputPanel
-            kind={activeKind}
-            inputs={inputs}
-            setInputs={patchInputs}
-            onGenerate={handleGenerate}
-            tables={tables}
-            selectedTable={selectedTable}
-            setSelectedTable={handleSelectTable}
-          />
+        {/* 左栏：数据源 / 图形库 两个页签 */}
+        <div style={{ width: 360, minWidth: 300, background: '#fff', borderRight: '1px solid #e3e6ea', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div style={{ display: 'flex', gap: 4, padding: '8px 10px 0', borderBottom: '1px solid #eef1f6' }}>
+            <button
+              type="button"
+              onClick={() => setLeftTab('source')}
+              style={{
+                ...leftTabBtn,
+                borderBottom: leftTab === 'source' ? '2px solid #1a73e8' : '2px solid transparent',
+                color: leftTab === 'source' ? '#1a73e8' : '#64748b',
+                fontWeight: leftTab === 'source' ? 600 : 400
+              }}
+            >
+              数据源
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftTab('shapes')}
+              style={{
+                ...leftTabBtn,
+                borderBottom: leftTab === 'shapes' ? '2px solid #1a73e8' : '2px solid transparent',
+                color: leftTab === 'shapes' ? '#1a73e8' : '#64748b',
+                fontWeight: leftTab === 'shapes' ? 600 : 400
+              }}
+            >
+              图形库
+            </button>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
+            {/* 数据源面板始终挂载，只是藏起来：输入框里的 SQL/关系描述是用户资产，
+                切到图形库再切回来不该被清空 */}
+            <div style={{ display: leftTab === 'source' ? 'block' : 'none' }}>
+              <InputPanel
+                kind={activeKind}
+                inputs={inputs}
+                setInputs={patchInputs}
+                onGenerate={handleGenerate}
+                tables={tables}
+                selectedTable={selectedTable}
+                setSelectedTable={handleSelectTable}
+              />
+            </div>
+            {leftTab === 'shapes' && (
+              <ShapeLibrary
+                kind={activeKind}
+                picked={pendingShape?.type ?? null}
+                onPick={(def) => {
+                  setPendingShape(def)
+                  // 一选中形状就确保左栏停在图形库：用户此刻的注意力在"挑形状"上，
+                  // 若被切回数据源页签，他会看不到自己选了什么。
+                  if (def) setLeftTab('shapes')
+                }}
+                onDragStart={(def: ShapeDef, e: React.PointerEvent) => {
+                  // 拖拽落点由 Canvas 处理（它才知道视口与容器边界）；
+                  // 这里只是把"开始拖了"转交给挂在 window 上的处理函数
+                  const drop = (window as unknown as Record<string, unknown>).__dsShapeDrop as
+                    | ((def: ShapeDef, ev: React.PointerEvent) => void)
+                    | undefined
+                  drop?.(def, e)
+                }}
+              />
+            )}
+          </div>
         </div>
 
         {/* 中栏：画布 */}
@@ -462,6 +520,8 @@ export default function App(): JSX.Element {
             connecting={connecting}
             onConnectingChange={setConnecting}
             fitSignal={fitSignal}
+            pendingShape={pendingShape}
+            onShapePlaced={() => setPendingShape(null)}
           />
           {status && (
             <div
@@ -491,7 +551,7 @@ export default function App(): JSX.Element {
       {/* ===== 底部状态栏 ===== */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '4px 14px', background: '#fff', borderTop: '1px solid #e3e6ea', fontSize: 12, color: '#888' }}>
         <span>{activeLabel}</span>
-        <span>滚轮缩放 · 空格/中键或空白拖动平移 · 双击节点改字 · 双击空白新建节点 · Delete 删除 · Ctrl+Z/Y 撤销重做 · Ctrl+S 保存</span>
+        <span>框选/Shift 多选 · 拖动时自动吸附参考线 · 方向键微移 · F2 改字 · Ctrl+C/V/D · Ctrl+G 组合 · 右键更多操作</span>
         <div style={{ flex: 1 }} />
         {connecting && (
           <span style={{ color: '#1a73e8' }}>连线模式：先点起点再点终点（空白取消）</span>
@@ -620,6 +680,15 @@ const tabBtn: React.CSSProperties = {
   border: '1px solid #d5d9de',
   borderRadius: 6,
   fontSize: 13
+}
+
+/** 左栏页签按钮：下划线式，靠边框模拟而非额外元素 */
+const leftTabBtn: React.CSSProperties = {
+  padding: '5px 10px 7px',
+  border: 'none',
+  background: 'transparent',
+  fontSize: 13,
+  cursor: 'pointer'
 }
 
 const ghostBtn: React.CSSProperties = {

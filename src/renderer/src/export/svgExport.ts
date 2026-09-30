@@ -1,6 +1,6 @@
 import type { Diagram, DiagramSettings, Edge, Node } from '../types/diagram'
 import { FONT_FAMILIES } from '../types/diagram'
-import { edgeRouteFor, placeEdgeLabels, pathD } from '../utils/geom'
+import { edgeRouteFor, pathCurve, pathD, pathStraight, placeEdgeLabels } from '../utils/geom'
 import {
   EDGE_COLOR,
   MUTED_TEXT_COLOR,
@@ -12,13 +12,19 @@ import {
 } from '../theme/theme'
 import {
   TABLE_HEADER_H,
+  connectorCircle,
+  cylinderPath,
   diamondPoints,
+  documentPath,
+  hexagonPoints,
   labelLayout,
+  manualInputPoints,
   parallelogramPoints,
   pentagonPoints,
   pointsToString,
   shapeSpec,
-  stickmanParts
+  stickmanParts,
+  subprocessBars
 } from '../theme/shapeRegistry'
 import { wrapTextByWidth } from '../utils/text'
 
@@ -66,12 +72,15 @@ function shapeOf(node: Node, s: DiagramSettings): string {
   const { x, y, w, h } = node
   const theme = nodeTheme(node.type)
   const spec = shapeSpec(node.type)
-  const sw = STROKE_WIDTH
-  const fill = theme.fill
-  const stroke = theme.stroke
+  // 样式覆盖（P1）与画布同一条规则：用户设过才覆盖，否则完全跟随主题
+  const st = node.style
+  const sw = st?.strokeWidth ?? STROKE_WIDTH
+  const fill = st?.fill ?? theme.fill
+  const stroke = st?.stroke ?? theme.stroke
   const sh = shadowAttr(node)
   const g = (body: string): string => `<g${sh}>${body}</g>`
-  const base = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"${ND}`
+  const dash = st?.dash ? ` stroke-dasharray="${st.dash}"` : ''
+  const base = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"${dash}${ND}`
   switch (spec.kind) {
     case 'rect':
       return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>`)
@@ -85,6 +94,37 @@ function shapeOf(node: Node, s: DiagramSettings): string {
       return g(`<polygon points="${pointsToString(parallelogramPoints(node))}" ${base}/>`)
     case 'pentagon':
       return g(`<polygon points="${pointsToString(pentagonPoints(node))}" ${base}/>`)
+    // ---- P1 新增图形（准备 / 数据库 / 文档 / 手动输入 / 子流程 / 连接点）----
+    // 顶点与路径全部取自 shapeRegistry：画布、SVG/PNG、drawio 四处共用同一份几何，
+    // 否则同一张图在屏幕和导出物里会"长得不一样"。投影照 diamond/pentagon 的惯例包一层 g，
+    // 让投影只作用于整个图形一次（分散到子元素上会叠出双层阴影，比画布重）。
+    case 'hexagon':
+      return g(`<polygon points="${pointsToString(hexagonPoints(node))}" ${base}/>`)
+    case 'cylinder':
+      // cylinderPath 的 d 里已经含两段子路径（外轮廓 + 顶盖下半弧）：
+      // 一个 path + 一份 base 即可，拆成两个元素或给顶盖单独描边都会和画布不一致
+      return g(`<path d="${cylinderPath(node)}" ${base}/>`)
+    case 'document':
+      return g(`<path d="${documentPath(node)}" ${base}/>`)
+    case 'manualInput':
+      return g(`<polygon points="${pointsToString(manualInputPoints(node))}" ${base}/>`)
+    case 'subprocess': {
+      // 左右两条竖线用 1px（比外框细）：视觉上是"双线"而不是三层框；
+      // 与 rect 同处一个 g，使投影只落一次，和画布上 group 的渲染方式对齐
+      const bars = subprocessBars(node)
+      const ln = `stroke="${stroke}" stroke-width="1"${ND}`
+      return g(
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>` +
+          `<line x1="${bars.leftX}" y1="${y}" x2="${bars.leftX}" y2="${y + h}" ${ln}/>` +
+          `<line x1="${bars.rightX}" y1="${y}" x2="${bars.rightX}" y2="${y + h}" ${ln}/>`
+      )
+    }
+    case 'connector': {
+      // connector 与 ellipse 一样 shadow:false，故照 ellipse 的写法不包 g，
+      // 保持两条分支在导出结构上完全一致
+      const c = connectorCircle(node)
+      return `<circle cx="${c.cx}" cy="${c.cy}" r="${c.r}" ${base}/>`
+    }
     case 'stickman': {
       const p = stickmanParts(node)
       const ln = `stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"${ND}`
@@ -209,7 +249,8 @@ export function diagramToSvg(diagram: Diagram, padding = 30): string {
     const to = nodeMap.get(e.to)
     if (!from || !to) continue
     const pts = edgeRouteFor(e, from, to, obstacles)
-    const d = pathD(pts, 10)
+    const routing = e.routing ?? 'orthogonal'
+    const d = routing === 'straight' ? pathStraight(pts) : routing === 'curved' ? pathCurve(pts) : pathD(pts, 10)
     const dashed = e.dashed || e.branch === 'include' || e.branch === 'extend'
     const label = e.cardinality ?? e.label ?? e.branch
     // 虚线边补箭头，与画布上的渲染保持一致（否则导出的 include/extend 关系会丢箭头）

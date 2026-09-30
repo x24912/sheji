@@ -25,6 +25,12 @@ export type ShapeKind =
   | 'stickman' // UML 小人（角色）
   | 'boundary' // 虚线边界（系统）
   | 'none' // 无图形（纯文本节点）
+  | 'hexagon' // 六边形（准备/循环）
+  | 'cylinder' // 圆柱（数据库）
+  | 'document' // 文档（底部波浪边）
+  | 'manualInput' // 手动输入（顶边右倾）
+  | 'subprocess' // 子流程（矩形 + 左右竖线）
+  | 'connector' // 连接点（居中小圆）
 
 export interface NodeShapeSpec {
   kind: ShapeKind
@@ -36,8 +42,15 @@ export interface NodeShapeSpec {
   haloEllipse: boolean
 }
 
-/** 每种节点类型的图形规格（唯一事实来源） */
-export const SHAPE_SPECS: Record<NodeType, NodeShapeSpec> = {
+/**
+ * 每种节点类型的图形规格（唯一事实来源）。
+ *
+ * 键类型用 `string` 而不是 `NodeType`：P1 新增的 8 个图形节点类型
+ * （subprocess / database / document / manualInput / preparation /
+ * connector / annotation / swimlane）登记在 types/diagram.ts 的 NodeType 里，
+ * 这里只负责给它们配几何；键放宽后增删图形不必再来改本文件的类型签名。
+ */
+export const SHAPE_SPECS: Record<string, NodeShapeSpec> = {
   entity: { kind: 'rect', radius: 8, shadow: true, haloEllipse: false },
   process: { kind: 'rect', radius: 8, shadow: true, haloEllipse: false },
   table: { kind: 'table', radius: 8, shadow: true, haloEllipse: false },
@@ -51,7 +64,19 @@ export const SHAPE_SPECS: Record<NodeType, NodeShapeSpec> = {
   exception: { kind: 'pentagon', radius: 0, shadow: true, haloEllipse: false },
   role: { kind: 'stickman', radius: 0, shadow: false, haloEllipse: false },
   system: { kind: 'boundary', radius: 14, shadow: false, haloEllipse: false },
-  text: { kind: 'none', radius: 0, shadow: false, haloEllipse: false }
+  text: { kind: 'none', radius: 0, shadow: false, haloEllipse: false },
+  // P1 新增图形（流程图图形库 / 泳道 / 注释）
+  subprocess: { kind: 'subprocess', radius: 8, shadow: true, haloEllipse: false },
+  database: { kind: 'cylinder', radius: 0, shadow: true, haloEllipse: false },
+  document: { kind: 'document', radius: 0, shadow: true, haloEllipse: false },
+  manualInput: { kind: 'manualInput', radius: 0, shadow: true, haloEllipse: false },
+  preparation: { kind: 'hexagon', radius: 0, shadow: true, haloEllipse: false },
+  connector: { kind: 'connector', radius: 0, shadow: false, haloEllipse: true },
+  // 注释是"只有文字、没有图形"的节点，与纯文本节点同一种画法。
+  // 不能给它 rect：主题色是 fill/stroke 都是 none，会得到一个"看不见但确实存在"
+  // 的矩形 —— 命中框、导出物里都多出一个元素，将来改主题色时还会突然显形。
+  annotation: { kind: 'none', radius: 0, shadow: false, haloEllipse: false },
+  swimlane: { kind: 'boundary', radius: 8, shadow: false, haloEllipse: false }
 }
 
 const FALLBACK: NodeShapeSpec = { kind: 'rect', radius: 6, shadow: true, haloEllipse: false }
@@ -107,6 +132,80 @@ export function pentagonPoints(b: Box, cut = Math.min(b.w * 0.15, 12)): Pt[] {
     { x: b.x, y: b.y + b.h },
     { x: b.x, y: b.y + cutY }
   ]
+}
+
+/** 六边形顶点：五边形左右各切一角（准备/循环）。cut 默认 min(w*0.15, 18) */
+export function hexagonPoints(b: Box, cut = Math.min(b.w * 0.15, 18)): Pt[] {
+  return [
+    { x: b.x + cut, y: b.y },
+    { x: b.x + b.w - cut, y: b.y },
+    { x: b.x + b.w, y: b.y + b.h / 2 },
+    { x: b.x + b.w - cut, y: b.y + b.h },
+    { x: b.x + cut, y: b.y + b.h },
+    { x: b.x, y: b.y + b.h / 2 }
+  ]
+}
+
+/**
+ * 数据库圆柱：顶部椭圆 + 侧壁 + 底部弧。
+ *
+ * 返回 SVG path 的 d —— 画布与四处导出共用同一份 d，
+ * 免得"屏幕上好好的、导出后弧形不一样"。
+ */
+export function cylinderPath(b: Box): string {
+  const { x, y, w, h } = b
+  const ry = Math.min(h * 0.16, 14)
+  if (ry <= 0 || h <= 0) {
+    // 退化（h=0 或极端扁）：当普通矩形画，避免弧线命令出现 NaN
+    return `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h} L ${x} ${y + h} Z`
+  }
+  // 前半段是外轮廓（顶弧 + 右侧壁 + 底弧）；后半段单独补顶部椭圆的下半弧，
+  // 让"顶盖"看起来是个完整的椭圆而不是一条边。
+  return (
+    `M ${x} ${y + ry} A ${w / 2} ${ry} 0 0 1 ${x + w} ${y + ry} ` +
+    `L ${x + w} ${y + h - ry} A ${w / 2} ${ry} 0 0 1 ${x} ${y + h - ry} Z ` +
+    `M ${x} ${y + ry} A ${w / 2} ${ry} 0 0 0 ${x + w} ${y + ry}`
+  )
+}
+
+/** 文档：矩形 + 底部波浪边 */
+export function documentPath(b: Box): string {
+  const { x, y, w, h } = b
+  const wave = Math.min(h * 0.18, 14)
+  return (
+    `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h - wave} ` +
+    `C ${x + w * 0.75} ${y + h + wave * 0.5} ${x + w * 0.25} ${y + h - wave * 1.6} ${x} ${y + h - wave} Z`
+  )
+}
+
+/** 手动输入：顶边右倾（左上低、右上高）。skew 默认 min(w*0.18, 18) */
+export function manualInputPoints(b: Box, skew = Math.min(b.w * 0.18, 18)): Pt[] {
+  return [
+    { x: b.x, y: b.y + skew },
+    { x: b.x + b.w, y: b.y },
+    { x: b.x + b.w, y: b.y + b.h },
+    { x: b.x, y: b.y + b.h }
+  ]
+}
+
+/**
+ * 子流程：矩形加上左右两条竖线。
+ *
+ * 只返回两条竖线的 x —— 渲染方自己画 rect + 2 条 line，
+ * 因为画布画的是 React 元素、导出画的是 SVG 字符串，元素类型没法共用。
+ */
+export function subprocessBars(b: Box): { leftX: number; rightX: number } {
+  const inset = Math.min(b.w * 0.12, 14)
+  return { leftX: b.x + inset, rightX: b.x + b.w - inset }
+}
+
+/** 连接点：居中小圆（流程图里跨页续接用） */
+export function connectorCircle(b: Box): { cx: number; cy: number; r: number } {
+  return {
+    cx: b.x + b.w / 2,
+    cy: b.y + b.h / 2,
+    r: Math.max(4, Math.min(b.w, b.h) / 2)
+  }
 }
 
 export function pointsToString(pts: Pt[]): string {
@@ -214,6 +313,57 @@ export function labelLayout(type: NodeType, b: Box, fontSize: number): LabelLayo
         startX: cx,
         startY: b.y + b.h + 14
       }
+    case 'connector':
+      // 连接点是个很小的圆，文字放不进圆里，只能挂在下方（与角色名同一处理）
+      return {
+        cx,
+        cy: b.y + b.h + 14,
+        maxWidth: Math.max(1, b.w + 60),
+        anchor: 'middle',
+        startX: cx,
+        startY: b.y + b.h + 14
+      }
+    case 'cylinder':
+      // 圆柱上下两头是弧，"可读带"在中间偏下一点，避开顶盖椭圆
+      return {
+        cx,
+        cy: b.y + b.h / 2 + Math.min(b.h * 0.05, 6),
+        maxWidth: Math.max(1, b.w - 24),
+        anchor: 'middle',
+        startX: cx,
+        startY: b.y + b.h / 2
+      }
+    case 'document':
+      // 文档底部是波浪边，可用宽度收一点、中心略上移
+      return {
+        cx,
+        cy,
+        maxWidth: Math.max(1, b.w - 24),
+        anchor: 'middle',
+        startX: cx,
+        startY: cy
+      }
+    case 'hexagon':
+    case 'manualInput':
+      // 左右切角 / 顶边右倾：中部最宽，按内接矩形收
+      return {
+        cx,
+        cy,
+        maxWidth: Math.max(1, b.w * 0.62),
+        anchor: 'middle',
+        startX: cx,
+        startY: cy
+      }
+    case 'subprocess':
+      // 左右两条竖线占掉了内侧，可用宽度按 0.72 算
+      return {
+        cx,
+        cy,
+        maxWidth: Math.max(1, b.w * 0.72),
+        anchor: 'middle',
+        startX: cx,
+        startY: cy
+      }
     case 'boundary':
       // 系统标题贴左上角
       return {
@@ -253,12 +403,13 @@ export function needsBaselineShift(type: NodeType): boolean {
 /**
  * 文字是否画在节点矩形【之外】。
  *
- * 角色的名字画在小人下方（y + h + 14），系统标题虽在框内但贴着左上角。
- * 这些文字在"按节点矩形做命中判定"时会被漏掉 —— 用户双击角色名以为在改角色，
- * 实际点到了矩形外的空白，于是又新建了一个节点。
+ * 角色的名字画在小人下方（y + h + 14），连接点的名字挂在圆下方，
+ * 系统标题虽在框内但贴着左上角。这些文字在"按节点矩形做命中判定"时会被漏掉 ——
+ * 用户双击角色名以为在改角色，实际点到了矩形外的空白，于是又新建了一个节点。
  */
 export function labelOutsideBox(type: NodeType): boolean {
-  return shapeSpec(type).kind === 'stickman'
+  const kind = shapeSpec(type).kind
+  return kind === 'stickman' || kind === 'connector'
 }
 
 /**

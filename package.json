@@ -1,6 +1,6 @@
 {
   "name": "diagram-studio",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "AI 绘图桌面应用：SQL→E-R 图 & 文字→功能结构图/流程图（对齐毕设云）",
   "main": "./out/main/index.js",
   "author": "diagram-studio",
@@ -15,6 +15,7 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "smoke": "electron .review/smoke.cjs",
     "package:win": "electron-vite build && electron-builder --win",
     "package:dir": "electron-vite build && electron-builder --win --dir"
   },
