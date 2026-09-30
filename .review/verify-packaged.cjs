@@ -12,6 +12,20 @@ const EXE = path.join(ROOT, 'dist', 'win-unpacked', 'Diagram Studio 论文绘图
 const PORT = 9333
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * 断言登记：结论必须进退出码。
+ *
+ * 这个脚本以前把观测值只 `console.log` 出来，退出码永远是 0 ——
+ * 成品到底行不行，只能靠人肉读 JSON。现在每条断言都计入，失败即非零退出。
+ */
+const checks = []
+const check = (name, ok, detail) => {
+  const pass = !!ok
+  checks.push({ name, ok: pass, detail })
+  console.log(`${pass ? '[通过]' : '[失败]'} ${name}${pass ? '' : ' → ' + JSON.stringify(detail)}`)
+  return pass
+}
+
 async function main() {
   if (!fs.existsSync(EXE)) {
     console.log('!! 找不到打包产物: ' + EXE)
@@ -86,6 +100,9 @@ async function main() {
     version: (document.body.innerText.match(/v[0-9]+\\.[0-9]+\\.[0-9]+/) || [''])[0]
   }))()`)
   console.log('启动状态: ' + JSON.stringify(boot))
+  const expectedVersion = 'v' + require(path.join(ROOT, 'package.json')).version
+  check('成品能启动（#root / 按钮 / 输入框 / preload api 都在）', boot && boot.root === true && boot.buttons > 0 && boot.textareas > 0 && boot.hasApi === true, boot)
+  check(`成品版本号与 package.json 一致（期望 ${expectedVersion}）`, boot && boot.version === expectedVersion, boot)
 
   const flow = await evaluate(`(async () => {
     const sleep = (ms) => new Promise(r => setTimeout(r, ms))
@@ -104,6 +121,7 @@ async function main() {
     }
   })()`)
   console.log('生成流程: ' + JSON.stringify(flow))
+  check('成品里 SQL→E-R 生成成功（有节点有连线）', flow && flow.nodes > 0 && flow.edges > 0, flow)
 
   // CSP 关键项：PNG 导出依赖 img-src data:，AI 生成依赖 connect-src
   const cspOk = await evaluate(`(async () => {
@@ -116,11 +134,29 @@ async function main() {
     return { dataUrlImage: ok }
   })()`)
   console.log('CSP 图片通路: ' + JSON.stringify(cspOk))
+  // 打包版走的是 index.html 里的 CSP：img-src 没放通 data: 的话 PNG/图片导出会直接失败，
+  // 而这件事在 dev server 下测不出来（那里没有 CSP）
+  check('成品 CSP 放通 data: 图片（PNG 导出依赖它）', cspOk && cspOk.dataUrlImage === true, cspOk)
 
   // 成品里的拖拽必须真的可用：原生 HTML5 拖拽是否被拦住 + 连续拖动节点
   const drag = await evaluate(`(async () => {
     const sleep = (ms) => new Promise(r => setTimeout(r, ms))
     const svg = document.querySelector('svg')
+
+    /**
+     * 量精度之前先关掉智能参考线。
+     *
+     * 参考线的语义就是"把图形吸到对齐位置"（阈值 6 屏幕像素）：拖到的位置只要
+     * 离某个对齐点够近就会被拉过去 —— 那是**功能正确**的表现，却会让
+     * "位移 = 指针增量"这条断言按几何巧合随机变红（实测 dy 会是 44 而不是 40）。
+     * 量完再恢复原开关状态。
+     */
+    const guideToggle = document.querySelector('[data-setting="smartGuides"]')
+    const guidesWereOn = guideToggle ? guideToggle.checked : null
+    if (guideToggle && guideToggle.checked) {
+      guideToggle.click()
+      await sleep(200)
+    }
 
     // 1) 原生拖拽是否被取消
     const probe = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })
@@ -139,7 +175,11 @@ async function main() {
       const before = marker.getBoundingClientRect()
       const sx = before.left + before.width / 2
       const sy = before.top + before.height / 2
-      const dn = (t, x, y, b) => shape.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', button: 0, buttons: b }))
+      const dn = (t, x, y, b) =>
+        // pointerId 用 7 而不是 1：画布手势只认"发起手势的那个指针"，
+        // 用 1 会和真实鼠标（pointerId 也是 1）撞在一起 —— 物理光标只要动一下，
+        // 就能把正在拖的节点拽到它那边去，位移断言随之随机红绿。
+        shape.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 7, pointerType: 'mouse', button: 0, buttons: b }))
       dn('pointerdown', sx, sy, 1); await sleep(20)
       for (let i = 1; i <= 4; i++) { dn('pointermove', sx + 70 * i / 4, sy + 40 * i / 4, 1); await sleep(28) }
       dn('pointerup', sx + 70, sy + 40, 0); await sleep(120)
@@ -150,9 +190,27 @@ async function main() {
       })
     }
     const allExact = moves.length > 0 && moves.every((m) => Math.abs(m.dx - 70) <= 3 && Math.abs(m.dy - 40) <= 3)
-    return { nativeDragBlocked: nativeBlocked, textSelection: String(window.getSelection() || ''), moves, allExact }
+    if (guideToggle && guidesWereOn) {
+      guideToggle.click()
+      await sleep(150)
+    }
+    return {
+      nativeDragBlocked: nativeBlocked,
+      textSelection: String(window.getSelection() || ''),
+      moves,
+      allExact,
+      guidesSwitchedOff: !!guideToggle
+    }
   })()`)
   console.log('成品拖拽验证: ' + JSON.stringify(drag))
+  check('成品里浏览器原生拖拽被拦住、且没有留下文字选区', drag && drag.nativeDragBlocked === true && drag.textSelection === '', drag)
+  check('成品里每个节点都能拖动，位移 = 指针增量（±3px）', drag && drag.moves.length > 0 && drag.allExact === true, drag)
+  check('测量前提自检：找到并关闭了智能参考线（否则精度里会混进吸附量）', drag && drag.guidesSwitchedOff === true, drag)
+
+  const failed = checks.filter((c) => !c.ok)
+  console.log(`断言汇总: ${checks.length - failed.length}/${checks.length} 通过`)
+  for (const f of failed) console.log('  · 未通过：' + f.name)
+  process.exitCode = failed.length ? 1 : 0
 
   try { ws.close() } catch {}
   try { child.kill() } catch {}
