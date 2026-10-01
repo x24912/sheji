@@ -32,11 +32,19 @@ async function main() {
     process.exit(1)
   }
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-verify-'))
+  /**
+   * 用隐藏窗口模式启动成品：`DS_TEST_HIDDEN=1` 让主进程全程不 show() 窗口
+   * （同时关掉后台 rAF 节流）。这样验证打包产物时屏幕上不会弹窗、也不会抢焦点 ——
+   * 用户可能正在游戏/演示，而这个脚本本来只是自动化检查。
+   * 想看窗口跑就 `DS_TEST_VISIBLE=1 node .review/verify-packaged.cjs`。
+   */
+  const hidden = process.env.DS_TEST_VISIBLE !== '1'
   const child = spawn(
     EXE,
     [`--remote-debugging-port=${PORT}`, `--user-data-dir=${userDataDir}`, '--no-first-run'],
-    { stdio: 'ignore', detached: false }
+    { stdio: 'ignore', detached: false, env: { ...process.env, DS_TEST_HIDDEN: hidden ? '1' : '0' } }
   )
+  console.log(hidden ? '[verify] 隐藏窗口模式（屏幕上不会出现窗口）' : '[verify] 可见窗口模式')
 
   let target = null
   for (let i = 0; i < 40; i++) {
@@ -91,6 +99,28 @@ async function main() {
 
   await send('Runtime.enable')
   await sleep(1500)
+
+  /**
+   * 隐藏窗口里 rAF 几乎不跑（Chromium 对从未显示的窗口不给合成帧），
+   * 而画布的"指针位移合并刷新"依赖它 —— 不换掉的话下面的逐节点拖拽全是假失败。
+   * 与 smoke.cjs 的安静模式用同一套替身：16ms 定时器顶替 rAF。
+   */
+  if (hidden) {
+    await evaluate(`(() => {
+      let seq = 0
+      const timers = new Map()
+      window.requestAnimationFrame = (cb) => {
+        const key = ++seq
+        timers.set(key, setTimeout(() => { timers.delete(key); cb(performance.now()) }, 16))
+        return key
+      }
+      window.cancelAnimationFrame = (key) => {
+        const t = timers.get(key)
+        if (t !== undefined) { clearTimeout(t); timers.delete(key) }
+      }
+      return true
+    })()`)
+  }
 
   const boot = await evaluate(`(() => ({
     root: !!document.querySelector('#root'),

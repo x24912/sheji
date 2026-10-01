@@ -2,6 +2,19 @@ import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'path'
 import { writeFile, readFile } from 'fs/promises'
 
+/**
+ * 隐藏窗口模式（`DS_TEST_HIDDEN=1`）。
+ *
+ * 给自动化验证用：`.review/verify-packaged.cjs` 要针对**打包后的成品**跑一遍
+ * 启动 / 生成 / 导出 / 拖拽，默认会弹出一个真实窗口抢焦点 —— 用户正在游戏或开会时
+ * 这是很糟糕的行为。置上这个环境变量后窗口全程不 show()，配合
+ * `backgroundThrottling: false`（关掉后台 rAF 节流）与验证脚本注入的 rAF 替身，
+ * 整条链路照样能跑完，而屏幕上什么都不会出现。
+ *
+ * 只在显式置了变量时生效，正常启动的行为一个字节都没变。
+ */
+const HIDDEN = process.env['DS_TEST_HIDDEN'] === '1'
+
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
     width: 1440,
@@ -14,11 +27,13 @@ function createWindow(): void {
     title: 'Diagram Studio 论文绘图工具 v0.9.0',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      // 隐藏窗口里 Chromium 会把 rAF 压到几乎不跑，而画布的指针合并刷新依赖它
+      backgroundThrottling: !HIDDEN
     }
   })
 
-  mainWindow.on('ready-to-show', () => mainWindow.show())
+  if (!HIDDEN) mainWindow.on('ready-to-show', () => mainWindow.show())
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)

@@ -72,15 +72,29 @@ node .review/verify-packaged.cjs      # 验证【打包后】的 exe 能启动�
 | `.review/smoke.cjs` | 真实 Electron 窗口里的交互门禁：生成 / 切标签 / 缩放 / 撤销 / 导出链路 / 框选 / 多选拖动 / 对齐吸附 / 图形库 / 右键菜单 / 快捷键 / **拖拽连线 / 折点编辑 / 端点重连 / 模板插入 / 泳道**，逐条断言并写回 `.review/smoke-result.txt` |
 | `.review/verify-packaged.cjs` | 针对 `dist/win-unpacked` 的成品做端到端验证（含 CSP 通路） |
 
-> **冒烟测试是会红的那种门禁**（`npm run smoke`）：28 条断言全部计入退出码，
+> **冒烟测试是会红的那种门禁**（`npm run smoke`）：29 条断言全部计入退出码，
 > 任何一条不过就返回非零，`build_and_package.bat` 里也接了这一步。
 > 它自己处理两个环境坑：`ELECTRON_RUN_AS_NODE=1` 会把它摘掉后以真实 GUI 重跑；
 > 窗口会 `setIgnoreMouseEvents(true)` 挡掉物理鼠标的杂散 `pointermove`——
 > 否则真实光标抖动会顶替脚本位置，把"拖拽位移"断言变成随机红绿。
 >
-> ⚠️ **它会弹出一个置顶窗口（约 1 分钟）并抢焦点**——必须真实可见，否则 Chromium 会节流
-> `requestAnimationFrame`，手势断言全部假失败。所以**别在游戏 / 演示 / 开会时跑**；
-> 脚本自带 150 秒看门狗，万一卡住会自动退出并关窗。
+> **两种运行方式，按场合选**：
+>
+> | 方式 | 屏幕表现 | 用途 |
+> | --- | --- | --- |
+> | `npm run smoke` | 弹出一个置顶窗口（约 1 分钟）并抢焦点 | 想肉眼看着画布跑；**别在游戏 / 演示 / 开会时用** |
+> | `SMOKE_QUIET=1 npm run smoke` | **一步都不出现在屏幕上** | 无人值守跑门禁（推荐日常用） |
+>
+> 安静模式怎么做到的：窗口全程不 `show()`，同时 `backgroundThrottling: false`
+> 关掉后台节流，并用 16ms 定时器顶替 `requestAnimationFrame`（隐藏窗口里 Chromium
+> 几乎不给合成帧，而画布的"指针位移合并刷新"正是 rAF 驱动）。代价是"帧"变成定时器节拍，
+> 所以**要验证真实渲染节奏时仍请用默认的有窗模式**。
+>
+> 两种模式都自带 150 秒看门狗 + 日志即时落盘：万一卡住会自动退出关窗，
+> 且磁盘上一定留有"跑到哪一步"的记录（v0.9 之前它曾在屏幕上挂了 5 分钟）。
+>
+> `verify-packaged.cjs` 同理：默认用 `DS_TEST_HIDDEN=1` 启动成品，屏幕上也什么都不弹；
+> 要看窗口跑就 `DS_TEST_VISIBLE=1 node .review/verify-packaged.cjs`。
 
 > `.review/` 里的 SVG/PNG 输出已在 `.gitignore` 中，仓库只保留脚本。
 
@@ -215,10 +229,26 @@ node .review/verify-packaged.cjs      # 验证【打包后】的 exe 能启动�
 
 - **353 个单元测试全绿**（新增 83 项：`tests/p2connect.test.ts` 29、
   `tests/p2export.test.ts` 22、`tests/flowTemplates.test.ts` 32）。
-- `npm run smoke` 真实窗口门禁扩到 **28 条断言**，覆盖 P2 的手绘链路：
-  模板插入、悬停出连接点、拖拽建线（含预览）、双击加折点并拖动、端点重连落到目标节点、
-  泳道渲染、以及"实线连线必须有箭头"。
-- typecheck（主进程 + 渲染进程）通过；构建通过。
+- **真实窗口门禁 29/29 通过**（`SMOKE_QUIET=1 npm run smoke`，退出码 0），覆盖 P2 手绘链路：
+  模板插入、悬停出连接点、拖拽建线（含预览与落点高亮）、双击加折点并拖动、
+  端点重连落到目标节点、**判断节点拖线弹「是/否」并成边**、泳道渲染、
+  以及"实线连线必须有箭头"。
+- **成品验证 7/7 通过**（`node .review/verify-packaged.cjs`）：打包后的 v0.9.0 能启动、
+  版本号一致、能生成、CSP 通路正常、7 个节点拖拽位移全部精确。
+- typecheck（主进程 + 渲染进程）通过；构建通过；桌面安装版已更新到 0.9.0。
+
+> **门禁抓到的真 bug（值得记一笔）**：端点重连一开始"拖了没反应"——
+> `applyEffects` 里用了闭包中的 `kind` 去 `diagrams[kind]` 找边，而 `applyEffects` 的
+> 依赖数组只有几个稳定的 store action，于是它永远停留在**首次渲染**的图种（erTotal），
+> 在流程图里当然找不到那条边，就静默什么都不做。
+> 同一处的 `nodesById` 也是过期的（会让"判断节点该弹的是/否分支"被跳过）。
+> 两处都改成从 `useDiagramStore.getState()` 取最新状态 —— 这类 bug 单元测试照不到
+> （它是 React 接线问题，不是纯逻辑），只有真实窗口门禁能抓。
+
+> **安静模式（v0.9 新增）**：`SMOKE_QUIET=1` 让冒烟测试**一步都不出现在屏幕上**
+> （窗口不 show + `backgroundThrottling: false` + 16ms 定时器顶替 rAF）。
+> 起因是用户明确要求"测试不许弹窗打扰"，而手势断言又依赖 rAF ——
+> 隐藏窗口里 Chromium 几乎不给合成帧，不换掉 rAF 就会得到 8 条假失败。
 
 ### v0.8.0（P1 画布：多选框选 / 对齐吸附 / 复制粘贴 / 图形库）
 

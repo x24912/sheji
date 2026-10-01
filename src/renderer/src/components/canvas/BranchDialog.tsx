@@ -14,6 +14,7 @@ export default function BranchDialog({ nodeLabel, onConfirm, onCancel }: BranchD
 
   return (
     <div
+      data-branch-dialog="true"
       style={{
         position: 'absolute',
         inset: 0,

@@ -79,20 +79,38 @@ const armWatchdog = () => {
   }, WATCHDOG_MS)
 }
 
-console.log('[smoke] 注意：会弹出一个置顶窗口（约 1 分钟）并抢焦点，')
-console.log('        请不要在游戏 / 演示 / 开会时运行；卡死时 150 秒会自动退出。')
+/**
+ * 安静模式（`SMOKE_QUIET=1` 或 `--quiet`）：窗口完全不显示，不置顶、不抢焦点。
+ *
+ * 为什么这样也能跑：Chromium 只在"窗口被隐藏 / 被遮挡"时才节流 rAF，
+ * 而 `webPreferences.backgroundThrottling=false` 正好关掉这个节流 ——
+ * 于是窗口可以一步都不出现在屏幕上，手势断言照样跑得动（合成事件不需要真实可见）。
+ * 用户正在打游戏 / 演示 / 开会时用这个模式；要肉眼观察画布时才用默认的有窗模式。
+ */
+const QUIET = process.env.SMOKE_QUIET === '1' || process.argv.includes('--quiet')
+
+if (QUIET) {
+  console.log('[smoke] 安静模式：窗口不会显示（backgroundThrottling=false 保证 rAF 不被节流）')
+} else {
+  console.log('[smoke] 注意：会弹出一个置顶窗口（约 1 分钟）并抢焦点，')
+  console.log('        请不要在游戏 / 演示 / 开会时运行（要用安静模式请设 SMOKE_QUIET=1）；')
+  console.log('        卡死时 150 秒会自动退出。')
+}
 
 app.whenReady().then(async () => {
   armWatchdog()
   const win = new BrowserWindow({
     width: 1600,
     height: 1000,
-    show: true,
+    // 安静模式下连 show() 都不调，窗口全程不出现
+    show: !QUIET,
     backgroundColor: '#ffffff',
     webPreferences: {
       preload: path.join(ROOT, 'out', 'preload', 'index.js'),
       contextIsolation: true,
-      sandbox: false
+      sandbox: false,
+      // 关掉后台节流：隐藏的窗口也要能跑 rAF，否则"指针位移的合并刷新"整条链路都会假失败
+      backgroundThrottling: false
     }
   })
 
@@ -104,11 +122,51 @@ app.whenReady().then(async () => {
 
   try {
     await win.loadFile(path.join(ROOT, 'out', 'renderer', 'index.html'))
-    // 必须让窗口真的可见并置顶：被遮挡/隐藏的窗口 Chromium 会节流 requestAnimationFrame，
-    // 而指针位移的合并刷新依赖 rAF —— 否则手势相关的断言全是假失败。
-    win.show()
-    win.focus()
-    win.setAlwaysOnTop(true)
+    /**
+     * 窗口可见性。
+     *
+     * 默认模式：必须真的可见并置顶 —— 被遮挡/隐藏的窗口 Chromium 会节流
+     * requestAnimationFrame，而指针位移的合并刷新依赖 rAF，否则手势断言全是假失败。
+     * 安静模式：窗口全程不 show()，靠 webPreferences.backgroundThrottling=false
+     * 绕开节流（新增于 v0.9：用户明确要求测试不许弹窗打扰）。
+     */
+    if (!QUIET) {
+      win.show()
+      win.focus()
+      win.setAlwaysOnTop(true)
+    } else {
+      /**
+       * 安静模式的第二半：把 rAF 换成 16ms 定时器。
+       *
+       * 实测（v0.9）：窗口从不 show() 时，即便 webPreferences.backgroundThrottling=false，
+       * Chromium 也只会以极低频率给合成帧 —— 探测 500ms 内根本等不到一次 requestAnimationFrame。
+       * 而画布的"指针位移合并刷新"正是 rAF 驱动：不换掉它，框选/拖拽/连线这些断言
+       * 就全是假失败（实测 8 条红，其中 7 条是这一条原因）。
+       *
+       * 顶替是安全的：合成事件不需要真实合成帧，而画布用的是**调用时查表**的
+       * window.requestAnimationFrame，所以在这里替换全局即可生效。
+       * 代价是"帧"变成定时器节拍 —— 所以安静模式只用于无人值守跑门禁，
+       * 要肉眼观察画布、或要验证真实合成节奏时，请用默认的有窗模式。
+       */
+      await win.webContents.executeJavaScript(`(() => {
+        const realRaf = window.requestAnimationFrame.bind(window)
+        const realCancel = window.cancelAnimationFrame.bind(window)
+        window.__dsRafReal = realRaf
+        let seq = 0
+        const timers = new Map()
+        window.requestAnimationFrame = (cb) => {
+          const key = ++seq
+          timers.set(key, setTimeout(() => { timers.delete(key); cb(performance.now()) }, 16))
+          return key
+        }
+        window.cancelAnimationFrame = (key) => {
+          const t = timers.get(key)
+          if (t !== undefined) { clearTimeout(t); timers.delete(key) }
+        }
+        window.__dsQuiet = true
+        return true
+      })()`)
+    }
     /**
      * 关键环境隔离：把**真实鼠标输入**挡在渲染进程之外。
      *
@@ -743,8 +801,9 @@ app.whenReady().then(async () => {
     )
     log('P1 图形库: ' + JSON.stringify(lib))
     check(
-      '图形库：页签存在、20 个图形、选中后落位一个节点、放完解除待放置',
-      lib.hasTab === true && lib.libraryVisible === true && lib.shapeButtons === 20 && lib.picked === true && lib.nodeAdded === 1 && lib.pendingCleared === true,
+      '图形库：页签存在、图形齐全、选中后落位一个节点、放完解除待放置',
+      // 22 = 原来的 20 个图形 + P2 新增的水平/垂直泳道
+      lib.hasTab === true && lib.libraryVisible === true && lib.shapeButtons === 22 && lib.picked === true && lib.nodeAdded === 1 && lib.pendingCleared === true,
       lib
     )
 
@@ -901,8 +960,15 @@ app.whenReady().then(async () => {
         // ---- 2) 悬停显示连接点 + 拖拽连线 ----
         await ensureIdle()
         const n0 = nodes()[0]
-        const n1 = nodes()[1]
-        if (n0 && n1) {
+        /**
+         * 目标节点选**最后一个**，而不是第二个。
+         * 模板本身就是一条链，"第一个 → 第二个"之间早就有一条边了，
+         * 而 store 的 addEdge 有防重复边逻辑（同 from/to/branch 不再加），
+         * 于是"拖出一条新边"这条断言会因为"本来就有"而永远数不到增量。
+         */
+        const allN = nodes()
+        const n1 = allN[allN.length - 1]
+        if (n0 && n1 && n0 !== n1) {
           const c0 = centerOf(n0)
           pe('pointermove', c0.x, c0.y)
           await sleep(220)
@@ -953,6 +1019,13 @@ app.whenReady().then(async () => {
             out.phaseAtWaypointDown = window.__dsPhase
             pe('pointermove', c.x + 40, c.y + 30)
             await sleep(120)
+            /**
+             * 相位要在**移动之后**读，不能读按下那一刻：
+             * 按下只改手势状态、没有任何副作用，也就不触发重渲染，
+             * 而 window.__dsPhase 是渲染时写上去的 —— 读它只会读到上一次的 'idle'（假失败）。
+             * 移动会写 store（折点变了）从而触发渲染，这时读到的才是真相位。
+             */
+            out.phaseAtWaypointMove = window.__dsPhase
             const wh2 = document.querySelector('[data-edge-handle="waypoint"]')
             out.waypointMoved = wh2 ? Math.abs(Number(wh2.getAttribute('cx')) - before) > 5 : false
             pe('pointerup', c.x + 40, c.y + 30)
@@ -967,29 +1040,68 @@ app.whenReady().then(async () => {
           if (toHandle && dest) {
             const hc = centerOf(toHandle)
             const dc = centerOf(dest)
+            out.toHandleBefore = hc
+            out.destCenter = dc
             pe('pointerdown', hc.x, hc.y)
             await sleep(60)
             out.phaseAtEndpointDown = window.__dsPhase
             pe('pointermove', dc.x, dc.y)
-            await sleep(90)
+            await sleep(120)
+            out.phaseAtEndpointMove = window.__dsPhase
             out.endpointPreview = !!document.querySelector('[data-endpoint-preview="true"]')
             pe('pointerup', dc.x, dc.y)
             await sleep(350)
-            // 重连成功的话，这条线的末端应当跑到目标节点附近
-            const path2 = e0.querySelector('path:not([stroke="transparent"])') || e0.querySelector('path')
-            const end2 = path2.getPointAtLength(path2.getTotalLength())
-            const dr = dest.getBoundingClientRect()
-            const sr2 = svg.getBoundingClientRect()
-            const v2 = window.__dsViewport || { scale: 1, tx: 0, ty: 0 }
-            const ex = sr2.left + end2.x * (v2.scale || 1) + (v2.tx || 0)
-            const ey = sr2.top + end2.y * (v2.scale || 1) + (v2.ty || 0)
-            const pad = 40
-            out.reconnectLanded = ex >= dr.left - pad && ex <= dr.right + pad && ey >= dr.top - pad && ey <= dr.bottom + pad
+            /**
+             * 重连是否成功，直接量**端点手柄现在在哪**：
+             * 手柄是按当前路由渲染的，量它比反推 path 更直接，也天然避开了
+             * "React 重渲染后手里的 DOM 引用已经脱离文档"这个坑（下次查一次即可）。
+             */
+            const toNow = document.querySelector('[data-edge-handle="to"]')
+            if (toNow) {
+              const nc = centerOf(toNow)
+              const dr = dest.getBoundingClientRect()
+              const pad = 40
+              out.toHandleAfter = nc
+              out.reconnectLanded =
+                nc.x >= dr.left - pad && nc.x <= dr.right + pad && nc.y >= dr.top - pad && nc.y <= dr.bottom + pad
+              out.reconnectShift = Math.round(Math.hypot(nc.x - hc.x, nc.y - hc.y))
+            } else {
+              out.reconnectLanded = false
+            }
             out.phaseAfterEndpoint = await ensureIdle()
           }
         }
 
-        // ---- 5) 泳道能画出来（标题条与内容区两块） ----
+        // ---- 5) 判断节点：拖出的线必须弹「是/否」分支框，选完才成边 ----
+        const decisionEl = nodes().find((g) => (g.textContent || '').includes('？'))
+        if (decisionEl) {
+          const dc0 = centerOf(decisionEl)
+          pe('pointermove', dc0.x, dc0.y)
+          await sleep(220)
+          const pEl = document.querySelector('[data-port="right"]')
+          // 目标固定选第一个节点（开始）：判断节点不可能已经有一条"是"的边连到开始，
+          // 因此新增边的增量一定是 1，不会被 store 的防重复边逻辑吃掉
+          const dest2 = nodes()[0]
+          if (pEl && dest2 && dest2 !== decisionEl) {
+            const pc2 = centerOf(pEl)
+            const tc2 = centerOf(dest2)
+            const before2 = edges().length
+            pe('pointerdown', pc2.x, pc2.y)
+            await sleep(60)
+            pe('pointermove', tc2.x, tc2.y)
+            await sleep(120)
+            pe('pointerup', tc2.x, tc2.y)
+            await sleep(300)
+            out.branchDialogShown = !!document.querySelector('[data-branch-dialog="true"]')
+            const yesBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === '是')
+            if (yesBtn) yesBtn.click()
+            await sleep(350)
+            out.branchEdgesAdded = edges().length - before2
+            out.branchDialogGone = !document.querySelector('[data-branch-dialog="true"]')
+          }
+        }
+
+        // ---- 6) 泳道能画出来（标题条与内容区两块） ----
         const swimBtn = document.querySelector('[data-shape-type="swimlaneH"]')
         out.hasSwimlaneH = !!swimBtn
         if (swimBtn) {
@@ -1025,12 +1137,17 @@ app.whenReady().then(async () => {
     )
     check(
       'P2 折点：双击连线出现折点手柄（+两端手柄），拖动后折点真的移动了',
-      p2.waypointHandles >= 1 && p2.endpointHandles === 2 && p2.phaseAtWaypointDown === 'draggingWaypoint' && p2.waypointMoved === true,
+      p2.waypointHandles >= 1 && p2.endpointHandles === 2 && p2.phaseAtWaypointMove === 'draggingWaypoint' && p2.waypointMoved === true,
       p2
     )
     check(
-      'P2 端点重连：抓端点拖动有预览，松手后连线落到目标节点上',
-      p2.phaseAtEndpointDown === 'draggingEndpoint' && p2.endpointPreview === true && p2.reconnectLanded === true,
+      'P2 端点重连：抓端点拖动进 draggingEndpoint 且有预览，松手后连线落到目标节点上',
+      p2.phaseAtEndpointMove === 'draggingEndpoint' && p2.endpointPreview === true && p2.reconnectLanded === true,
+      p2
+    )
+    check(
+      'P2 判断分支：从判断节点拖线必须弹「是/否」，选「是」后成边且弹窗关闭',
+      p2.branchDialogShown === true && p2.branchEdgesAdded === 1 && p2.branchDialogGone === true,
       p2
     )
     check('P2 泳道：水平泳道能放置，标题条按共享底色绘制', p2.hasSwimlaneH === true && p2.swimlaneHeaderRects >= 1, p2)

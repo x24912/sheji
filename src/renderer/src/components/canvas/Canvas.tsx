@@ -423,27 +423,40 @@ export default function Canvas({
         useDiagramStore.getState().setEdgeWaypoints(fx.waypointChange.edgeId, fx.waypointChange.waypoints)
       }
       if (fx.connectDrop) {
-        const from = nodesById.get(fx.connectDrop.fromId)
+        // 先解构出来：下面 .find 的回调里 TS 保不住对 fx.connectDrop 的收窄
+        const drop = fx.connectDrop
+        /**
+         * 判断源节点是不是"判断"类型时，必须从 **store 取最新状态**，
+         * 不能用闭包里的 nodesById：applyEffects 的依赖数组只有几个稳定的 store action，
+         * 它是在首次渲染时创建后就再也不变的 —— 闭包里的 nodesById 停留在第一张图，
+         * 拿它查当前图的节点会查不到（于是判断节点该弹的是/否分支被静默跳过）。
+         */
+        const live = useDiagramStore.getState().getActiveDiagram()
+        const from = live.nodes.find((n) => n.id === drop.fromId)
         if (from?.type === 'decision') {
           // 从判断节点拉出的线必须选是/否：复用既有的分支弹窗，
           // 并把落点信息记下来，确认后按原样连到那个连接点
-          sourceRef.current = fx.connectDrop.fromId
+          sourceRef.current = drop.fromId
           pendingDropRef.current = {
-            toId: fx.connectDrop.toId,
-            toPort: fx.connectDrop.toPort,
-            fromPort: fx.connectDrop.fromPort
+            toId: drop.toId,
+            toPort: drop.toPort,
+            fromPort: drop.fromPort
           }
-          setBranchFor(fx.connectDrop.toId)
+          setBranchFor(drop.toId)
         } else {
-          finishEdgeRef.current(fx.connectDrop.fromId, fx.connectDrop.toId, undefined, {
-            fromPort: fx.connectDrop.fromPort,
-            toPort: fx.connectDrop.toPort
+          finishEdgeRef.current(drop.fromId, drop.toId, undefined, {
+            fromPort: drop.fromPort,
+            toPort: drop.toPort
           })
         }
       }
       if (fx.reconnect) {
         const { edgeId, end, nodeId, port } = fx.reconnect
-        const cur = useDiagramStore.getState().diagrams[kind]?.edges.find((x) => x.id === edgeId)
+        // 同上：这里原来写的是闭包里的 kind，而它永远是首次渲染的那个图种（erTotal），
+        // 于是"端点重连"在流程图/结构图上会去错误的图里找边、找不到就静默什么都不做 ——
+        // 实测表现为"拖了端点，松手后线一动不动"。
+        const live = useDiagramStore.getState().getActiveDiagram()
+        const cur = live.edges.find((x) => x.id === edgeId)
         if (cur) {
           const patch: Partial<Edge> =
             end === 'from'
