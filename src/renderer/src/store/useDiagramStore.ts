@@ -51,6 +51,15 @@ interface DiagramStore {
   removeItems: (ids: string[]) => void
   addEdge: (edge: Edge) => void
   updateEdge: (id: string, patch: Partial<Edge>) => void
+  /**
+   * 只改折点、**不提交历史**（P2 拖折点用）。
+   *
+   * 为什么不能直接用 updateEdge：它每次调用都会 commit 一次，
+   * 而拖折点是逐帧下发（一帧一次），一次拖拽就能把撤销栈塞满几十条。
+   * 与节点拖动同一套处理：历史由手势在"首次真正移动"时提交一次
+   * （状态机给出 commitHistory 副作用）。
+   */
+  setEdgeWaypoints: (id: string, waypoints: Array<{ x: number; y: number }> | undefined) => void
   removeEdge: (id: string) => void
   setSelected: (ids: string[]) => void
   /** 把选区扩展到"包含同组节点"（组合后一起拖动/删除的关键） */
@@ -250,7 +259,9 @@ function sanitizeEdges(raw: unknown[], nodeIds: Set<string>): Edge[] {
       to: e.to,
       direction,
       points: points.length >= 2 ? points : undefined,
-      waypoints: waypoints.length >= 2 ? waypoints : undefined,
+      // 门槛与 geom.edgeRouteFor 保持一致（1 个折点也生效）：两边不一致的话，
+      // 出现"画布上看着生效了、保存再打开就没了"。
+      waypoints: waypoints.length >= 1 ? waypoints : undefined,
       routing
     })
   }
@@ -443,6 +454,25 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
         [d.kind]: {
           ...d,
           edges: d.edges.map((e) => (e.id === id ? { ...e, ...patch } : e))
+        }
+      }
+    })
+  },
+
+  setEdgeWaypoints: (id, waypoints) => {
+    const s = get()
+    const d = s.getActiveDiagram()
+    if (!d.edges.some((e) => e.id === id)) return
+    const next = waypoints && waypoints.length > 0 ? waypoints : undefined
+    // 与 updateEdge 的唯一区别：这里**不 commit**。
+    // 拖折点是逐帧调用，每帧提交一次历史的话，一次拖拽就能把撤销栈塞满几十条；
+    // 历史由手势在"首次真正移动"时统一提交一次（状态机的 commitHistory 副作用）。
+    set({
+      diagrams: {
+        ...s.diagrams,
+        [d.kind]: {
+          ...d,
+          edges: d.edges.map((e) => (e.id === id ? { ...e, waypoints: next } : e))
         }
       }
     })

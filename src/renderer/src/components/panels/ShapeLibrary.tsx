@@ -2,6 +2,7 @@ import { memo } from 'react'
 import type { NodeType } from '../../types/diagram'
 import { nodeTheme } from '../../theme/theme'
 import { groupsForKind, type ShapeDef } from './shapeDefs'
+import { FLOW_TEMPLATES, type FlowTemplate } from '../../generators/flowTemplates'
 
 /**
  * 图形库面板（P1）。
@@ -22,6 +23,8 @@ interface Props {
   onPick: (def: ShapeDef | null) => void
   /** 指针按下并拖动到画布：由 Canvas 处理落点 */
   onDragStart: (def: ShapeDef, e: React.PointerEvent) => void
+  /** P2：一键插入自研流程模板（登录 / 支付 / 审批） */
+  onInsertTemplate?: (tpl: FlowTemplate) => void
 }
 
 /** 用 styleRegistry 的主题色在库里做个小预览，让库内和画布上"看着是同一个东西" */
@@ -99,13 +102,43 @@ function Preview({ def }: { def: ShapeDef }): JSX.Element {
   )
 }
 
-function ShapeLibraryImpl({ kind, picked, onPick, onDragStart }: Props): JSX.Element {
+function ShapeLibraryImpl({ kind, picked, onPick, onDragStart, onInsertTemplate }: Props): JSX.Element {
   const groups = groupsForKind(kind)
   return (
     <div style={{ padding: '10px 12px 16px' }} data-shape-library="true">
       <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 8, lineHeight: 1.7 }}>
         点一下选中形状，再到画布上点一下放置；或直接拖到画布。
       </div>
+      {/* P2：自研流程模板。只在流程图下给（其余图种插一份流程图进来没有意义） */}
+      {kind === 'flowchart' && onInsertTemplate && (
+        <div style={{ marginBottom: 12 }} data-template-section="true">
+          <div style={groupTitleStyle}>流程模板（一键插入）</div>
+          <div style={{ display: 'grid', gap: 6 }}>
+            {FLOW_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                data-template-id={tpl.id}
+                title={tpl.description}
+                onClick={() => onInsertTemplate(tpl)}
+                style={{
+                  textAlign: 'left',
+                  padding: '7px 9px',
+                  border: '1px solid #e3e6ea',
+                  borderRadius: 7,
+                  background: '#fff',
+                  cursor: 'pointer'
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: '#334155', fontWeight: 600 }}>{tpl.name}</span>
+                <span style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+                  {tpl.description}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {groups.map((g) => (
         <div key={g.title} style={{ marginBottom: 12 }}>
           <div style={groupTitleStyle}>{g.title}</div>

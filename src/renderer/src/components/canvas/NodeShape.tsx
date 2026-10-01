@@ -8,6 +8,7 @@ import {
   SELECT_COLOR,
   SHADOW_FILTER_ID,
   STROKE_WIDTH,
+  SWIMLANE_HEADER_FILL,
   TABLE_ZEBRA,
   nodeTheme
 } from '../../theme/theme'
@@ -25,7 +26,9 @@ import {
   pointsToString,
   shapeSpec,
   stickmanParts,
-  subprocessBars
+  subprocessBars,
+  swimlaneOrientation,
+  swimlaneParts
 } from '../../theme/shapeRegistry'
 import { wrapTextByWidth } from '../../utils/text'
 
@@ -193,6 +196,31 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
             strokeDasharray="7 5"
           />
         )
+      case 'swimlane': {
+        /**
+         * 泳道（P2）：外框 + 标题条。
+         *
+         * 几何取自 shapeRegistry.swimlaneParts、底色取自 theme.SWIMLANE_HEADER_FILL，
+         * 与 SVG / drawio 导出是同一份契约 —— 三处各写一份的话，
+         * 标题条厚度或底色迟早会漂（这正是 shapeRegistry 存在的理由）。
+         */
+        const parts = swimlaneParts(node, swimlaneOrientation(node.type))
+        return (
+          <g>
+            <rect x={x} y={y} width={w} height={h} rx={spec.radius} fill={theme.fill} stroke={stroke} strokeWidth={strokeW} />
+            <rect
+              x={parts.header.x}
+              y={parts.header.y}
+              width={parts.header.w}
+              height={parts.header.h}
+              rx={spec.radius}
+              fill={SWIMLANE_HEADER_FILL}
+              stroke={stroke}
+              strokeWidth={strokeW}
+            />
+          </g>
+        )
+      }
       case 'stickman': {
         // 标准 UML 小人：头 + 躯干 + 双臂 + 双腿
         const p = stickmanParts(node)

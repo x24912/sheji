@@ -53,7 +53,11 @@ export const NODE_THEMES: Record<string, NodeTheme> = {
   preparation: T('#fff7e8', '#d68b1f'),
   connector: T('#ffffff', '#475569'),
   annotation: T('none', 'none'),
-  swimlane: T('#f8fafc', '#94a3b8')
+  swimlane: T('#f8fafc', '#94a3b8'),
+  // P2：水平/垂直泳道。内容区极浅底，标题条用 SWIMLANE_HEADER_FILL ——
+  // 两者必须分得开，否则白底上白条等于没有标题区（导出与画布共用这两个值）
+  swimlaneH: T('#f8fafc', '#94a3b8'),
+  swimlaneV: T('#f8fafc', '#94a3b8')
 }
 
 const FALLBACK = T('#ffffff', '#64748b')
@@ -89,6 +93,15 @@ export const PK_CHIP = { fill: '#fee2e2', text: '#b91c1c' }
 export const FK_CHIP = { fill: '#dbeafe', text: '#1d4ed8' }
 /** 画布与导出统一的描边宽度 */
 export const STROKE_WIDTH = 1.3
+
+/**
+ * 泳道标题条底色（P2）。
+ *
+ * 画布、SVG 导出、drawio 导出三处共用这一个值：这三张图分别是 React 元素、
+ * SVG 字符串、mxCell 样式，输出形式没法共用，但**颜色必须共用** ——
+ * 否则会出现"屏幕上标题条是浅灰、导出后变成白的"这类只有底色不一样的漂移。
+ */
+export const SWIMLANE_HEADER_FILL = '#f1f5f9'
 
 // 形状几何统一由 shapeRegistry 提供，这里转出去，调用点不必改
 export { cornerRadius, useShadow, shapeSpec } from './shapeRegistry'

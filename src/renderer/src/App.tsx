@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { nanoid } from 'nanoid'
 import Canvas from './components/canvas/Canvas'
 import InputPanel, { EMPTY_INPUTS, type Inputs } from './components/panels/InputPanel'
 import SettingsPanel from './components/panels/SettingsPanel'
@@ -17,6 +18,7 @@ import { generateErd } from './generators/erdGenerator'
 import { generateStructure } from './generators/structureGenerator'
 import { generateUsecase } from './generators/usecaseGenerator'
 import { generateFlowchart } from './generators/flowchartGenerator'
+import { instantiateTemplate } from './generators/flowTemplates'
 import { diagramToSvg } from './export/svgExport'
 import { diagramToDrawio } from './export/drawioExport'
 import { svgToPng } from './export/pngExport'
@@ -331,7 +333,7 @@ export default function App(): JSX.Element {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* ===== 顶部工具栏 ===== */}
       <div style={toolbarStyle}>
-        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.8.0</strong>
+        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.9.0</strong>
         <div style={{ display: 'flex', gap: 4 }}>
           {KINDS.map((k) => (
             <button
@@ -507,6 +509,24 @@ export default function App(): JSX.Element {
                     | ((def: ShapeDef, ev: React.PointerEvent) => void)
                     | undefined
                   drop?.(def, e)
+                }}
+                onInsertTemplate={(tpl) => {
+                  /**
+                   * 插入自研流程模板（P2）。
+                   *
+                   * 落点取当前图的包围盒下方 80px：模板总是插在已有内容下面，
+                   * 不会盖住用户已经画好的东西（"插入"最怕的就是把现场搅乱）。
+                   * 节点与边一次性写入（addNodes 只提交一次历史），Ctrl+Z 一步可撤。
+                   */
+                  const d = useDiagramStore.getState().getActiveDiagram()
+                  let maxY = 0
+                  for (const n of d.nodes) maxY = Math.max(maxY, n.y + n.h)
+                  const origin = { x: 60, y: d.nodes.length > 0 ? maxY + 80 : 60 }
+                  const created = instantiateTemplate(tpl, origin, () => nanoid(8))
+                  useDiagramStore.getState().addNodes(created.nodes, created.edges)
+                  setStatus({ ok: true, text: `已插入模板「${tpl.name}」（${created.nodes.length} 个节点）` })
+                  // 模板插在画面外时用户会以为"点了没反应"，顺手把视口适配到新内容
+                  setFitSignal((v) => v + 1)
                 }}
               />
             )}

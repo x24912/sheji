@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useDiagramStore, sortByZ } from '../../store/useDiagramStore'
-import type { DiagramKind, DiagramSettings, Edge, EdgeDirection, Node, NodeStyle } from '../../types/diagram'
+import type { DiagramKind, DiagramSettings, Edge, EdgeDirection, Node, NodeStyle, PortId } from '../../types/diagram'
 import { MAX_SCALE, MIN_SCALE, clampScale, computeFitViewport, zoomAt } from '../../utils/viewport'
-import { edgeRouteFor, placeEdgeLabels, type Pt } from '../../utils/geom'
+import { edgeRouteFor, placeEdgeLabels, portAnchor, type Pt } from '../../utils/geom'
 import { nodesInMarquee, type Box, type Guide as GuideLine } from '../../utils/align'
-import { CANVAS_BG, EDGE_COLOR, SHADOW_FILTER_ID } from '../../theme/theme'
+import { PORTS, insertWaypointOnRoute, nearestPort, removeWaypoint, resolveDropTarget } from '../../utils/edgeEdit'
+
+/**
+ * P2：连接点的命中半径（屏幕像素）。
+ * 按当前缩放换算成世界半径再用 —— 放大画布之后小圆点仍然是"好点中"的固定手感，
+ * 与吸附阈值（SNAP_SCREEN_PX）是同一套考虑。
+ */
+const PORT_HIT_SCREEN_PX = 11
+import { CANVAS_BG, EDGE_COLOR, SELECT_COLOR, SHADOW_FILTER_ID } from '../../theme/theme'
 import { nodeHitBox } from '../../theme/shapeRegistry'
 import { makeNode, type ShapeDef } from '../panels/shapeDefs'
 import AlignToolbar from './AlignToolbar'
@@ -122,6 +130,23 @@ export default function Canvas({
   const [cursor, setCursor] = useState<{ x: number; y: number; world: Pt } | null>(null)
   /** 格式刷：已经"刷"下来的样式；null 表示未激活 */
   const [brush, setBrush] = useState<NodeStyle | null>(null)
+  /**
+   * P2：从连接点拖拽连线时的预览线（世界坐标）。
+   * `target` 是当前落点，用来高亮目标连接点 —— 有了它才知道"松手会连到哪"。
+   */
+  const [connectPreview, setConnectPreview] = useState<{
+    from: Pt
+    to: Pt
+    target: { nodeId: string; port: PortId } | null
+  } | null>(null)
+  /** P2：拖动端点重连时的预览线（另一端锚点 → 当前指针） */
+  const [endpointPreview, setEndpointPreview] = useState<{ edgeId: string; end: 'from' | 'to'; to: Pt } | null>(null)
+  /**
+   * P2：当前悬停的节点 id —— 决定要不要把它的 4 个连接点画出来。
+   * 悬停即显示（而不是只在连线模式下显示）：连接点本来就是"能不能从这里拉线"的提示，
+   * 平时藏起来用户就不知道有这个能力。
+   */
+  const [hoverNodeId, setHoverNodeId] = useState<string | null>(null)
 
   const svgRef = useRef<SVGSVGElement>(null)
   /** 画布容器：用于在 document 捕获阶段拦截落在画布内的原生拖拽 */
@@ -135,6 +160,12 @@ export default function Canvas({
   const gestureRef = useRef<GestureState>(IDLE)
   /** 判断节点连线：记录源节点（分支弹窗确认时使用） */
   const sourceRef = useRef<string | null>(null)
+  /**
+   * P2：判断节点分支弹窗的"落点"信息。
+   * 拖拽连线落到判断节点上时，弹窗确认后不仅要知道连到谁，还要知道落在哪个连接点，
+   * 否则从某个端口拉出来的线在确认分支后会跳回"自动求交点"。
+   */
+  const pendingDropRef = useRef<{ toId: string; toPort: PortId; fromPort: PortId } | null>(null)
   /** rAF 节流：合并同一帧内的多次 pointermove，只写一次 store */
   const pendingRef = useRef<{ clientX: number; clientY: number } | null>(null)
   const rafRef = useRef<number | null>(null)
@@ -151,6 +182,15 @@ export default function Canvas({
    * 却能调到每一帧最新的实现（endGesture 依赖 store 的一堆 action）。
    */
   const endGestureRef = useRef<() => void>(() => {})
+  /**
+   * 最新一版的 finishEdge。
+   * applyEffects 是 useCallback，直接引用 finishEdge 会永远拿到首次渲染那一版，
+   * 而 finishEdge 依赖 connectDirs（用户可以改连线方向）—— 那样改完方向后
+   * 新画的线仍然用旧方向。走 ref 保证每次调用都是最新实现。
+   */
+  const finishEdgeRef = useRef<
+    (fromId: string, toId: string, branch: string | undefined, drop?: { fromPort: PortId; toPort: PortId }) => void
+  >(() => {})
 
   /** 最新视口参数（供手势回调读取，避免闭包过期） */
   const viewRef = useRef({ scale, tx, ty })
@@ -327,6 +367,27 @@ export default function Canvas({
     return { x: p.x * v.scale + v.tx, y: p.y * v.scale + v.ty }
   }, [])
 
+  /**
+   * P2：当前该显示连接点的节点 —— 悬停的那个，或正在拉线时的起点。
+   *
+   * 拉线过程中继续显示起点连接点，是为了让用户看清"这条线是从哪个点出来的"；
+   * 这里直接读 gestureRef：预览线每次移动都会 setState，渲染自然跟着来，
+   * 不需要为它再造一份 state（多一份就要多维护一处同步）。
+   */
+  const portNodeId =
+    (gestureRef.current.phase === 'connecting' ? gestureRef.current.connect?.fromId : null) ?? hoverNodeId
+  const portNode = portNodeId ? nodesById.get(portNodeId) ?? null : null
+  /** P2：选中唯一一条连线时显示它的编辑手柄（折点 + 两端端点） */
+  const selectedEdge = selectedIds.length === 1 ? renderEdges.find((e) => e.id === selectedIds[0]) ?? null : null
+  const selectedEdgeRoute = selectedEdge ? routeMap.get(selectedEdge.id) ?? [] : []
+  /** P2：端点重连预览里"不动的那一端"（拖 from 时它是 to 的锚点，反之亦然） */
+  const endpointFixed =
+    endpointPreview && selectedEdgeRoute.length >= 2
+      ? endpointPreview.end === 'from'
+        ? selectedEdgeRoute[selectedEdgeRoute.length - 1]
+        : selectedEdgeRoute[0]
+      : undefined
+
   /** 当前可参与吸附的静止节点盒子（排除被拖动的成员与隐藏节点） */
   const snapCandidatesFor = useCallback(
     (dragging: Set<string>): SnapCandidate[] =>
@@ -353,6 +414,44 @@ export default function Canvas({
         marqueeRef.current = fx.marqueeBox
       }
       if (fx.guides) setGuides(fx.guides)
+      // ---- P2：连线编辑 ----
+      if (fx.connectPreview !== undefined) setConnectPreview(fx.connectPreview)
+      if (fx.endpointPreview !== undefined) setEndpointPreview(fx.endpointPreview)
+      if (fx.waypointChange) {
+        // 折点逐帧下发：这里写 store 但**不提交历史**（拖折点会调用几十次），
+        // 历史由状态机的 commitHistory 副作用在首次移动时提交一次
+        useDiagramStore.getState().setEdgeWaypoints(fx.waypointChange.edgeId, fx.waypointChange.waypoints)
+      }
+      if (fx.connectDrop) {
+        const from = nodesById.get(fx.connectDrop.fromId)
+        if (from?.type === 'decision') {
+          // 从判断节点拉出的线必须选是/否：复用既有的分支弹窗，
+          // 并把落点信息记下来，确认后按原样连到那个连接点
+          sourceRef.current = fx.connectDrop.fromId
+          pendingDropRef.current = {
+            toId: fx.connectDrop.toId,
+            toPort: fx.connectDrop.toPort,
+            fromPort: fx.connectDrop.fromPort
+          }
+          setBranchFor(fx.connectDrop.toId)
+        } else {
+          finishEdgeRef.current(fx.connectDrop.fromId, fx.connectDrop.toId, undefined, {
+            fromPort: fx.connectDrop.fromPort,
+            toPort: fx.connectDrop.toPort
+          })
+        }
+      }
+      if (fx.reconnect) {
+        const { edgeId, end, nodeId, port } = fx.reconnect
+        const cur = useDiagramStore.getState().diagrams[kind]?.edges.find((x) => x.id === edgeId)
+        if (cur) {
+          const patch: Partial<Edge> =
+            end === 'from'
+              ? { from: nodeId, ports: { from: port, to: cur.ports?.to ?? 'auto' } }
+              : { to: nodeId, ports: { from: cur.ports?.from ?? 'auto', to: port } }
+          useDiagramStore.getState().updateEdge(edgeId, patch)
+        }
+      }
       if (fx.dropCopies) {
         // Alt 复制拖动：原件留在原处，这里按"按下位置 + 总增量"再放一份。
         // 副本一律丢掉 sourceKey / groupId：它是用户新造的节点，
@@ -407,6 +506,28 @@ export default function Canvas({
     pendingRef.current = null
     const world = toWorld(p.clientX, p.clientY)
     const dragging = new Set(gestureRef.current.drag?.members.map((m) => m.id) ?? [])
+    /**
+     * P2：拖拽连线 / 端点重连时，先算出"指针下面落到谁身上"。
+     * 这一步放在调用方而不是状态机里：状态机是纯函数，不认识节点数组与当前缩放。
+     */
+    const phase = gestureRef.current.phase
+    let dropTarget: { nodeId: string; port: PortId } | null | undefined
+    if (phase === 'connecting' || phase === 'draggingEndpoint') {
+      const radius = PORT_HIT_SCREEN_PX / (viewRef.current.scale || 1)
+      dropTarget = resolveDropTarget(visibleNodes, world, radius, 0)
+      // 预览阶段就过滤掉"连到自己 / 连到另一头那个节点"的落点，
+      // 否则会高亮一个松手也不会生效的目标，用户以为连上了却没连上
+      if (dropTarget) {
+        const st = gestureRef.current
+        const selfId = phase === 'connecting' ? st.connect?.fromId : undefined
+        let fixedId: string | undefined
+        if (phase === 'draggingEndpoint' && st.edit) {
+          const cur = useDiagramStore.getState().diagrams[kind]?.edges.find((x) => x.id === st.edit?.edgeId)
+          fixedId = st.edit.end === 'from' ? cur?.to : cur?.from
+        }
+        if (dropTarget.nodeId === selfId || dropTarget.nodeId === fixedId) dropTarget = null
+      }
+    }
     dispatchGesture({
       type: 'pointerMove',
       pointer: { clientX: p.clientX, clientY: p.clientY, button: 0, pointerId: gestureRef.current.pointerId ?? -1 },
@@ -415,14 +536,23 @@ export default function Canvas({
       snapCandidates: snapCandidatesFor(dragging),
       snapToGrid: settings.snapToGrid,
       gridSize: settings.gridSize,
-      smartGuides: settings.smartGuides
+      smartGuides: settings.smartGuides,
+      dropTarget
     })
   }, [dispatchGesture, toWorld, snapCandidatesFor, settings.snapToGrid, settings.gridSize, settings.smartGuides])
 
   const onPointerMove = (e: React.PointerEvent): void => {
+    const world = toWorld(e.clientX, e.clientY)
     // 指针位置始终更新（标尺指示线、状态栏坐标），但只有手势存在时才排帧改图
-    setCursor({ x: e.clientX, y: e.clientY, world: toWorld(e.clientX, e.clientY) })
-    if (!isGestureActive(gestureRef.current)) return
+    setCursor({ x: e.clientX, y: e.clientY, world })
+    if (!isGestureActive(gestureRef.current)) {
+      // P2：悬停节点就把它的连接点显示出来（空闲时才更新，手势中不让它跳变）。
+      // 用函数式 setState 做等值短路：pointermove 触发极频繁，
+      // 不加这层守卫会变成"每移动一像素都调度一次渲染"。
+      const hitId = nodeAtPoint(e.clientX, e.clientY)?.id ?? null
+      setHoverNodeId((prev) => (prev === hitId ? prev : hitId))
+      return
+    }
     /**
      * 手势进行中，只认"发起这次手势的那个指针"。
      *
@@ -580,6 +710,81 @@ export default function Canvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /**
+   * P2：命中某个节点的连接点。
+   *
+   * 用几何距离判定，而不是给连接点小圆加 DOM 命中 —— 小圆是装饰元素
+   * （pointerEvents: none），而且它压在节点矩形的边上，一半在框外；
+   * 靠 DOM 命中会出现"点在圆上却没反应"。半径按屏幕像素换算是为了让缩放后手感一致。
+   */
+  const findPortAt = useCallback(
+    (world: Pt): { node: Node; port: PortId } | null => {
+      const radius = PORT_HIT_SCREEN_PX / (viewRef.current.scale || 1)
+      // 从后往前：后画的节点在上面，重叠时应当优先命中它
+      for (let i = visibleNodes.length - 1; i >= 0; i--) {
+        const port = nearestPort(visibleNodes[i], world, radius)
+        if (port) return { node: visibleNodes[i], port }
+      }
+      return null
+    },
+    [visibleNodes]
+  )
+
+  /**
+   * P2：抓住连线的折点。
+   * Alt 点击 = 删掉这个折点（右键菜单里也有"清除折点"，这里给的是顺手操作）。
+   */
+  const startWaypointDrag = (e: React.PointerEvent, edge: Edge, index: number): void => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    const wps = edge.waypoints ?? []
+    if (e.altKey) {
+      const next = removeWaypoint(wps, index)
+      useDiagramStore.getState().updateEdge(edge.id, { waypoints: next.length > 0 ? next : undefined })
+      setHint('已删除折点')
+      return
+    }
+    const world = toWorld(e.clientX, e.clientY)
+    dispatchGesture({
+      type: 'pointerDown',
+      pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+      node: null,
+      scale: viewRef.current.scale,
+      tx: viewRef.current.tx,
+      ty: viewRef.current.ty,
+      world,
+      forcePan: false,
+      // 快照交给状态机：每帧以它为准改第 index 个点，不会逐帧累加漂移
+      waypointDrag: { edgeId: edge.id, index, waypoints: wps, current: world }
+    })
+  }
+
+  /** P2：抓住连线的端点，拖到别的节点上重连 */
+  const startEndpointDrag = (e: React.PointerEvent, edge: Edge, end: 'from' | 'to'): void => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    const route = routeMap.get(edge.id) ?? []
+    if (route.length < 2) return
+    const world = toWorld(e.clientX, e.clientY)
+    dispatchGesture({
+      type: 'pointerDown',
+      pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+      node: null,
+      scale: viewRef.current.scale,
+      tx: viewRef.current.tx,
+      ty: viewRef.current.ty,
+      world,
+      forcePan: false,
+      endpointDrag: {
+        edgeId: edge.id,
+        end,
+        // 预览线要从"另一端"画出来，用户才能看见自己在改哪一头
+        otherAnchor: end === 'from' ? route[route.length - 1] : route[0],
+        current: world
+      }
+    })
+  }
+
   // ---- 节点 pointerdown ----
   const onNodeDown = (e: React.PointerEvent, node: Node): void => {
     e.stopPropagation()
@@ -598,6 +803,33 @@ export default function Canvas({
       return
     }
     if (e.button !== 0) return
+    /**
+     * P2：按在连接点上 = 从这里拉一条新线。
+     * 这一步必须排在"拖动节点"之前：连接点就在节点边上，
+     * 否则用户永远只能拖动节点、拉不出线。
+     */
+    if (!connecting) {
+      const downWorld = toWorld(e.clientX, e.clientY)
+      const portHit = findPortAt(downWorld)
+      if (portHit) {
+        dispatchGesture({
+          type: 'pointerDown',
+          pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+          node: null,
+          scale: viewRef.current.scale,
+          tx: viewRef.current.tx,
+          ty: viewRef.current.ty,
+          world: downWorld,
+          forcePan: false,
+          connectStart: {
+            fromId: portHit.node.id,
+            fromPort: portHit.port,
+            fromAnchor: portAnchor(portHit.node, portHit.port)
+          }
+        })
+        return
+      }
+    }
     if (connecting) {
       if (connectingFrom === null) {
         setConnectingFrom(node.id)
@@ -689,17 +921,32 @@ export default function Canvas({
     dragIdsRef.current = new Set(members.map((m) => m.id))
   }
 
-  const finishEdge = (fromId: string, toId: string, branch: string | undefined): void => {
+  /**
+   * 建立一条连线。
+   *
+   * `drop` 是 P2 拖拽连线的落点（两端各自的连接点）：从连接点拉出来的线要钉在那个
+   * 连接点上，而不是退回"朝对面求边界交点"。手绘连线一律带箭头 —— 流程图的连线
+   * 没有箭头就不成立（v0.8 之前只有虚线才挂 marker-end，实线连线根本没有箭头）。
+   */
+  const finishEdge = (
+    fromId: string,
+    toId: string,
+    branch: string | undefined,
+    drop?: { fromPort: PortId; toPort: PortId }
+  ): void => {
     const edge: Edge = {
       id: nanoid(8),
       from: fromId,
       to: toId,
       branch,
       label: branch,
-      direction: { from: connectDirs.from, to: connectDirs.to }
+      direction: { from: connectDirs.from, to: connectDirs.to },
+      arrow: 'end',
+      ...(drop ? { ports: { from: drop.fromPort, to: drop.toPort } } : {})
     }
     addEdge(edge)
   }
+  finishEdgeRef.current = finishEdge
 
   // ---- 画布空白 pointerdown ----
   const onCanvasDown = (e: React.PointerEvent): void => {
@@ -711,6 +958,32 @@ export default function Canvas({
     if (e.button !== 0 && e.button !== 1) return
     setEditingId(null)
     setMenu(null)
+
+    /**
+     * P2：空白按下的位置可能正好压在"贴在节点边上的连接点"（小圆一半在框外），
+     * 这时应当开始拉线，而不是开始框选 —— 否则贴着边的那半个连接点永远按不到。
+     */
+    if (e.button === 0 && !spaceRef.current && !pendingShape) {
+      const portHit = findPortAt(toWorld(e.clientX, e.clientY))
+      if (portHit) {
+        dispatchGesture({
+          type: 'pointerDown',
+          pointer: { clientX: e.clientX, clientY: e.clientY, button: e.button, pointerId: e.pointerId },
+          node: null,
+          scale: viewRef.current.scale,
+          tx: viewRef.current.tx,
+          ty: viewRef.current.ty,
+          world: toWorld(e.clientX, e.clientY),
+          forcePan: false,
+          connectStart: {
+            fromId: portHit.node.id,
+            fromPort: portHit.port,
+            fromAnchor: portAnchor(portHit.node, portHit.port)
+          }
+        })
+        return
+      }
+    }
 
     // 图形库"待放置"：空白处点一下就落位，不进手势状态机（不需要拖动语义）
     if (pendingShape && e.button === 0 && !spaceRef.current) {
@@ -787,8 +1060,24 @@ export default function Canvas({
         return
       }
     }
-    // 双击连线不应新建节点（旧实现会在连线上凭空生成节点）
-    if (findAttr(e, 'data-edge-id')) return
+    /**
+     * 双击连线 = 在点击处加一个折点（P2）。
+     *
+     * 旧实现是"什么都不做"（只为了防止在连线上凭空生成节点）。
+     * 加折点是"折线走线可完全手绘"的入口：双击一下就把自动路由固化成可编辑的折点，
+     * 之后每个折点都能拖，Alt 点击可删。
+     */
+    const edgeId = findAttr(e, 'data-edge-id')
+    if (edgeId) {
+      const route = routeMap.get(edgeId) ?? []
+      if (route.length >= 2) {
+        const waypoints = insertWaypointOnRoute(route, toWorld(e.clientX, e.clientY))
+        useDiagramStore.getState().updateEdge(edgeId, { waypoints })
+        setSelected([edgeId])
+        setHint('已加折点：拖动折点改走线，Alt 点击折点可删除')
+      }
+      return
+    }
     if (connecting) return
     // 坐标兜底：落在某个节点范围内就编辑它，而不是在它身上再叠一个新节点
     const hit = nodeAtPoint(e.clientX, e.clientY)
@@ -1146,23 +1435,46 @@ export default function Canvas({
       ]
     }
     if (menu.edgeId && !menu.nodeId) {
+      const eid = menu.edgeId
+      const menuEdge = diagram.edges.find((x) => x.id === eid)
+      const setEdge = (patch: Partial<Edge>): void => useDiagramStore.getState().updateEdge(eid, patch)
       return [
-        { id: 'deleteEdge', label: '删除连线', danger: true, onPick: () => removeItems([menu.edgeId as string]) },
+        { id: 'deleteEdge', label: '删除连线', danger: true, onPick: () => removeItems([eid]) },
         {
           id: 'routeOrtho',
           label: '折线（绕开节点）',
           dividerBefore: true,
-          onPick: () => useDiagramStore.getState().updateEdge(menu.edgeId as string, { routing: 'orthogonal' })
+          onPick: () => setEdge({ routing: 'orthogonal' })
         },
         {
           id: 'routeStraight',
           label: '直线',
-          onPick: () => useDiagramStore.getState().updateEdge(menu.edgeId as string, { routing: 'straight' })
+          onPick: () => setEdge({ routing: 'straight' })
         },
         {
           id: 'routeCurved',
           label: '曲线',
-          onPick: () => useDiagramStore.getState().updateEdge(menu.edgeId as string, { routing: 'curved' })
+          onPick: () => setEdge({ routing: 'curved' })
+        },
+        // ---- P2：线型 ----
+        {
+          id: 'lineSolid',
+          label: '实线',
+          dividerBefore: true,
+          onPick: () => setEdge({ lineStyle: 'solid' })
+        },
+        { id: 'lineDashed', label: '虚线', onPick: () => setEdge({ lineStyle: 'dashed' }) },
+        // ---- P2：箭头 ----
+        { id: 'arrowEnd', label: '箭头：单向', dividerBefore: true, onPick: () => setEdge({ arrow: 'end' }) },
+        { id: 'arrowBoth', label: '箭头：双向', onPick: () => setEdge({ arrow: 'both' }) },
+        { id: 'arrowNone', label: '箭头：无', onPick: () => setEdge({ arrow: 'none' }) },
+        // ---- P2：折点 ----
+        {
+          id: 'clearWaypoints',
+          label: '清除折点（回到自动走线）',
+          dividerBefore: true,
+          disabled: !menuEdge?.waypoints?.length,
+          onPick: () => setEdge({ waypoints: undefined })
         }
       ]
     }
@@ -1281,6 +1593,17 @@ export default function Canvas({
           <marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">
             <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={EDGE_COLOR} />
           </marker>
+          {/* 选中态用另一套箭头：marker 不会继承 stroke 颜色，只能按颜色各备一份 */}
+          <marker id="arrowheadSel" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">
+            <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={SELECT_COLOR} />
+          </marker>
+          {/* 起点箭头（双向/反向）：镜像的三角，方向与终点箭头相反 */}
+          <marker id="arrowtail" markerWidth="7.5" markerHeight="6" refX="0" refY="3" orient="auto">
+            <path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill={EDGE_COLOR} />
+          </marker>
+          <marker id="arrowtailSel" markerWidth="7.5" markerHeight="6" refX="0" refY="3" orient="auto">
+            <path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill={SELECT_COLOR} />
+          </marker>
           {/* 点状/细网格用一个 pattern 填满视口，替代原先 160 个 <line> 节点 */}
           {/* 节点投影：属性节点为性能考虑不加 */}
           <filter id={SHADOW_FILTER_ID} x="-25%" y="-25%" width="150%" height="150%">
@@ -1358,6 +1681,95 @@ export default function Canvas({
                 pointerEvents="none"
               />
             )
+          )}
+          {/* P2：连接点 —— 悬停的节点上显示 4 个"从这里拉线"的小圆 */}
+          {portNode && (
+            <g data-ports={portNode.id}>
+              {PORTS.map((p) => {
+                const a = portAnchor(portNode, p)
+                const active = connectPreview?.target?.nodeId === portNode.id && connectPreview?.target?.port === p
+                return (
+                  <circle
+                    key={p}
+                    data-port={p}
+                    cx={a.x}
+                    cy={a.y}
+                    r={(active ? 6.5 : 4.5) / scale}
+                    fill={active ? '#1a73e8' : '#ffffff'}
+                    stroke="#1a73e8"
+                    strokeWidth={1.6 / scale}
+                    // 装饰元素：命中判定由 findPortAt 按几何距离做（小圆一半在节点框外，
+                    // 靠 DOM 命中会出现"点在圆上却没反应"）
+                    pointerEvents="none"
+                  />
+                )
+              })}
+            </g>
+          )}
+          {/* P2：连线编辑手柄 —— 选中一条连线时出现，拖折点改走线、拖端点换节点 */}
+          {selectedEdge && selectedEdgeRoute.length >= 2 && (
+            <g data-edge-handles={selectedEdge.id}>
+              {(['from', 'to'] as const).map((end) => {
+                const p = end === 'from' ? selectedEdgeRoute[0] : selectedEdgeRoute[selectedEdgeRoute.length - 1]
+                return (
+                  <circle
+                    key={end}
+                    data-edge-handle={end}
+                    cx={p.x}
+                    cy={p.y}
+                    r={5 / scale}
+                    fill="#ffffff"
+                    stroke="#1a73e8"
+                    strokeWidth={2 / scale}
+                    style={{ cursor: 'crosshair' }}
+                    onPointerDown={(ev) => startEndpointDrag(ev, selectedEdge, end)}
+                  />
+                )
+              })}
+              {(selectedEdge.waypoints ?? []).map((p, i) => (
+                <circle
+                  key={`wp-${i}`}
+                  data-edge-handle="waypoint"
+                  data-waypoint-index={i}
+                  cx={p.x}
+                  cy={p.y}
+                  r={4.5 / scale}
+                  fill="#1a73e8"
+                  stroke="#ffffff"
+                  strokeWidth={1.5 / scale}
+                  style={{ cursor: 'move' }}
+                  onPointerDown={(ev) => startWaypointDrag(ev, selectedEdge, i)}
+                />
+              ))}
+            </g>
+          )}
+          {/* P2：拉线预览 —— 虚线跟着指针走，落在有效目标上时高亮 */}
+          {connectPreview && (
+            <line
+              data-connect-preview="true"
+              x1={connectPreview.from.x}
+              y1={connectPreview.from.y}
+              x2={connectPreview.to.x}
+              y2={connectPreview.to.y}
+              stroke={connectPreview.target ? '#1a73e8' : '#94a3b8'}
+              strokeWidth={1.8 / scale}
+              strokeDasharray={`${6 / scale} ${4 / scale}`}
+              pointerEvents="none"
+            />
+          )}
+          {/* P2：端点重连预览 */}
+          {endpointPreview && (
+            <line
+              data-endpoint-preview="true"
+              x1={endpointFixed?.x ?? endpointPreview.to.x}
+              y1={endpointFixed?.y ?? endpointPreview.to.y}
+              x2={endpointPreview.to.x}
+              y2={endpointPreview.to.y}
+              stroke="#1a73e8"
+              strokeWidth={1.8 / scale}
+              strokeDasharray={`${6 / scale} ${4 / scale}`}
+              pointerEvents="none"
+            />
           )}
           {/* 连线模式起点高亮 */}
           {connectingFrom && nodesById.get(connectingFrom) && (
@@ -1472,10 +1884,20 @@ export default function Canvas({
           onConfirm={(branch) => {
             // branchFor 为目标节点；源节点记录在 sourceRef
             const src = sourceRef.current
-            if (src) finishEdge(src, branchFor, branch)
+            if (src) {
+              // P2：从连接点拖出来的线要按原落点连上（两端端口都记在 pendingDropRef）
+              const drop = pendingDropRef.current
+              finishEdge(src, branchFor, branch, drop ? { fromPort: drop.fromPort, toPort: drop.toPort } : undefined)
+            }
+            sourceRef.current = null
+            pendingDropRef.current = null
             setBranchFor(null)
           }}
-          onCancel={() => setBranchFor(null)}
+          onCancel={() => {
+            sourceRef.current = null
+            pendingDropRef.current = null
+            setBranchFor(null)
+          }}
         />
       )}
 

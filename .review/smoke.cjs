@@ -20,12 +20,25 @@ if (!app) {
 }
 
 const ROOT = path.join(__dirname, '..')
+const RESULT_FILE = path.join(__dirname, 'smoke-result.txt')
 app.disableHardwareAcceleration()
 
 const results = []
 const log = (s) => {
   results.push(s)
   console.log(s)
+  /**
+   * 立刻落盘。
+   *
+   * 这个脚本会开一个置顶窗口，万一某一步卡死（实测出现过：跑了 5 分钟没退出），
+   * 被强杀时磁盘上什么都没有，就只能靠猜。每写一条就落一次盘，
+   * 至少能看到"卡在哪一步之前"。写日志失败不能影响测试本身，所以整体 try 掉。
+   */
+  try {
+    require('node:fs').writeFileSync(RESULT_FILE, results.join('\n'), 'utf8')
+  } catch {
+    /* 忽略：日志写不进去也要让测试继续 */
+  }
 }
 
 /**
@@ -43,7 +56,34 @@ const check = (name, ok, detail) => {
   return pass
 }
 
+/**
+ * 看门狗：无论卡在哪一步，最多 150 秒后强制退出。
+ *
+ * 这个脚本必须开一个**置顶、抢焦点**的真实窗口（否则 Chromium 会节流 rAF，
+ * 手势断言全成假失败）。代价是：一旦某一步的 executeJavaScript 没有返回，
+ * 屏幕上就会一直挂着一个置顶窗口 —— 用户正在打游戏/开会时这是非常糟糕的行为。
+ * 实测确实出现过一次卡住（跑了 5 分钟没退出），所以宁可判失败也不能赖在屏幕上。
+ */
+const WATCHDOG_MS = 150000
+let watchdog = null
+const armWatchdog = () => {
+  watchdog = setTimeout(() => {
+    log(`!! 冒烟测试超时（${WATCHDOG_MS / 1000}s 未跑完），强制退出并关窗`)
+    check('冒烟流程在限定时间内跑完', false, `timeout ${WATCHDOG_MS}ms`)
+    try {
+      require('node:fs').writeFileSync(RESULT_FILE, results.join('\n'), 'utf8')
+    } catch {
+      /* 写文件失败也要保证退出 */
+    }
+    app.exit(1)
+  }, WATCHDOG_MS)
+}
+
+console.log('[smoke] 注意：会弹出一个置顶窗口（约 1 分钟）并抢焦点，')
+console.log('        请不要在游戏 / 演示 / 开会时运行；卡死时 150 秒会自动退出。')
+
 app.whenReady().then(async () => {
+  armWatchdog()
   const win = new BrowserWindow({
     width: 1600,
     height: 1000,
@@ -807,6 +847,194 @@ app.whenReady().then(async () => {
     log('P1 新图形渲染: ' + JSON.stringify(shapes))
     check('8 种新图形全部在画布上渲染成功', shapes.allRendered === true && shapes.failed.length === 0 && shapes.totalNodes >= 8, shapes)
 
+    /* ================= P2（v0.9 流程图：可完全手绘）冒烟 ================= */
+
+    const p2 = await win.webContents.executeJavaScript(
+      `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const PID = 7
+        const svg = document.querySelector('svg')
+        const out = {}
+        const nodes = () => Array.from(document.querySelectorAll('svg [data-node-id]'))
+        const edges = () => Array.from(document.querySelectorAll('svg [data-edge-id]'))
+        const clickBtn = (re) => { const b = Array.from(document.querySelectorAll('button')).find(x => re.test(x.textContent)); if (b) b.click(); return !!b }
+        const key = (k, mods = {}) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...mods }))
+        const ensureIdle = async () => {
+          for (let i = 0; i < 5 && window.__dsPhase !== 'idle'; i++) {
+            window.dispatchEvent(new Event('blur'))
+            for (const t of ['pointerup', 'pointercancel']) {
+              window.dispatchEvent(new PointerEvent(t, { clientX: 0, clientY: 0, bubbles: true, cancelable: true, pointerId: PID, button: 0, buttons: 0 }))
+            }
+            await sleep(120)
+          }
+          return window.__dsPhase
+        }
+        const pe = (type, x, y) => {
+          const el = document.elementFromPoint(x, y) || svg
+          el.dispatchEvent(new PointerEvent(type, {
+            clientX: x, clientY: y, bubbles: true, cancelable: true, pointerId: PID, button: 0,
+            buttons: type === 'pointerup' ? 0 : 1, pointerType: 'mouse', isPrimary: true
+          }))
+        }
+        const centerOf = (el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } }
+
+        // ---- 1) 模板插入 ----
+        clickBtn(/^流程图$/)
+        await sleep(300)
+        key('a', { ctrlKey: true })
+        await sleep(150)
+        key('Delete')
+        await sleep(300)
+        out.cleared = { nodes: nodes().length, edges: edges().length }
+        const libTab = Array.from(document.querySelectorAll('button')).find((x) => x.textContent.trim() === '图形库')
+        if (libTab) libTab.click()
+        await sleep(300)
+        out.hasTemplateSection = !!document.querySelector('[data-template-section="true"]')
+        const tplBtn = document.querySelector('[data-template-id="login"]')
+        out.hasLoginTemplate = !!tplBtn
+        if (tplBtn) tplBtn.click()
+        await sleep(1000)
+        out.afterTemplate = { nodes: nodes().length, edges: edges().length }
+        // 实线连线现在也必须带箭头（v0.8 之前只有虚线才挂 marker-end）
+        out.edgesWithArrow = edges().filter((g) => !!g.querySelector('path[marker-end]')).length
+
+        // ---- 2) 悬停显示连接点 + 拖拽连线 ----
+        await ensureIdle()
+        const n0 = nodes()[0]
+        const n1 = nodes()[1]
+        if (n0 && n1) {
+          const c0 = centerOf(n0)
+          pe('pointermove', c0.x, c0.y)
+          await sleep(220)
+          out.portsVisible = document.querySelectorAll('[data-port]').length
+          const portsG = document.querySelector('[data-ports]')
+          out.portsNode = portsG ? portsG.getAttribute('data-ports') : null
+          const portEl = document.querySelector('[data-port="right"]')
+          const target = centerOf(n1)
+          const edgesBefore = edges().length
+          if (portEl) {
+            const pc = centerOf(portEl)
+            pe('pointerdown', pc.x, pc.y)
+            await sleep(60)
+            out.phaseAtConnectDown = window.__dsPhase
+            pe('pointermove', Math.round((pc.x + target.x) / 2), Math.round((pc.y + target.y) / 2))
+            await sleep(90)
+            out.previewVisible = !!document.querySelector('[data-connect-preview="true"]')
+            pe('pointermove', target.x, target.y)
+            await sleep(90)
+            const prev = document.querySelector('[data-connect-preview="true"]')
+            out.previewStroke = prev ? prev.getAttribute('stroke') : null
+            pe('pointerup', target.x, target.y)
+            await sleep(350)
+          }
+          out.edgesAdded = edges().length - edgesBefore
+          out.phaseAfterConnect = await ensureIdle()
+        }
+
+        // ---- 3) 双击连线加折点 → 拖折点改走线 ----
+        const e0 = edges()[0]
+        if (e0) {
+          const path = e0.querySelector('path:not([stroke="transparent"])') || e0.querySelector('path')
+          const mid = path.getPointAtLength(path.getTotalLength() / 2)
+          const sr = svg.getBoundingClientRect()
+          const v = window.__dsViewport || { scale: 1, tx: 0, ty: 0 }
+          const sx = Math.round(sr.left + mid.x * (v.scale || 1) + (v.tx || 0))
+          const sy = Math.round(sr.top + mid.y * (v.scale || 1) + (v.ty || 0))
+          e0.dispatchEvent(new MouseEvent('dblclick', { clientX: sx, clientY: sy, bubbles: true, cancelable: true, button: 0 }))
+          await sleep(350)
+          out.waypointHandles = document.querySelectorAll('[data-edge-handle="waypoint"]').length
+          out.endpointHandles = document.querySelectorAll('[data-edge-handle="from"], [data-edge-handle="to"]').length
+          const wh = document.querySelector('[data-edge-handle="waypoint"]')
+          if (wh) {
+            const c = centerOf(wh)
+            const before = Number(wh.getAttribute('cx'))
+            pe('pointerdown', c.x, c.y)
+            await sleep(60)
+            out.phaseAtWaypointDown = window.__dsPhase
+            pe('pointermove', c.x + 40, c.y + 30)
+            await sleep(120)
+            const wh2 = document.querySelector('[data-edge-handle="waypoint"]')
+            out.waypointMoved = wh2 ? Math.abs(Number(wh2.getAttribute('cx')) - before) > 5 : false
+            pe('pointerup', c.x + 40, c.y + 30)
+            await sleep(250)
+          }
+          out.phaseAfterWaypoint = await ensureIdle()
+
+          // ---- 4) 拖端点重连到另一个节点 ----
+          const toHandle = document.querySelector('[data-edge-handle="to"]')
+          const others = nodes().filter((g) => g.getBoundingClientRect().width > 0)
+          const dest = others[others.length - 1]
+          if (toHandle && dest) {
+            const hc = centerOf(toHandle)
+            const dc = centerOf(dest)
+            pe('pointerdown', hc.x, hc.y)
+            await sleep(60)
+            out.phaseAtEndpointDown = window.__dsPhase
+            pe('pointermove', dc.x, dc.y)
+            await sleep(90)
+            out.endpointPreview = !!document.querySelector('[data-endpoint-preview="true"]')
+            pe('pointerup', dc.x, dc.y)
+            await sleep(350)
+            // 重连成功的话，这条线的末端应当跑到目标节点附近
+            const path2 = e0.querySelector('path:not([stroke="transparent"])') || e0.querySelector('path')
+            const end2 = path2.getPointAtLength(path2.getTotalLength())
+            const dr = dest.getBoundingClientRect()
+            const sr2 = svg.getBoundingClientRect()
+            const v2 = window.__dsViewport || { scale: 1, tx: 0, ty: 0 }
+            const ex = sr2.left + end2.x * (v2.scale || 1) + (v2.tx || 0)
+            const ey = sr2.top + end2.y * (v2.scale || 1) + (v2.ty || 0)
+            const pad = 40
+            out.reconnectLanded = ex >= dr.left - pad && ex <= dr.right + pad && ey >= dr.top - pad && ey <= dr.bottom + pad
+            out.phaseAfterEndpoint = await ensureIdle()
+          }
+        }
+
+        // ---- 5) 泳道能画出来（标题条与内容区两块） ----
+        const swimBtn = document.querySelector('[data-shape-type="swimlaneH"]')
+        out.hasSwimlaneH = !!swimBtn
+        if (swimBtn) {
+          if (swimBtn.style.border.indexOf('26, 115, 232') < 0) swimBtn.click()
+          await sleep(200)
+          const px = 620
+          let py = 700
+          for (let y = 640; y < 900; y += 30) {
+            const el = document.elementFromPoint(px, y)
+            if (!el || !el.closest || !el.closest('[data-node-id]')) { py = y; break }
+          }
+          pe('pointerdown', px, py)
+          pe('pointerup', px, py)
+          await sleep(350)
+        }
+        out.swimlaneHeaderRects = document.querySelectorAll('svg rect[fill="#f1f5f9"]').length
+        out.finalNodes = nodes().length
+        return out
+      })()`
+    )
+    log('P2 流程手绘: ' + JSON.stringify(p2))
+    check(
+      'P2 模板：图形库有模板区，一键插入登录流程（节点/边都进来了）',
+      p2.hasTemplateSection === true && p2.hasLoginTemplate === true && p2.afterTemplate.nodes >= 9 && p2.afterTemplate.edges >= 9,
+      p2
+    )
+    check('P2 箭头：插入的流程图连线全部带箭头（实线也有）', p2.edgesWithArrow >= 9, p2)
+    check('P2 连接点：悬停节点显示 4 个连接点', p2.portsVisible === 4 && !!p2.portsNode, p2)
+    check(
+      'P2 拖拽连线：按下进 connecting、出现预览线、松手建出一条边',
+      p2.phaseAtConnectDown === 'connecting' && p2.previewVisible === true && p2.edgesAdded === 1,
+      p2
+    )
+    check(
+      'P2 折点：双击连线出现折点手柄（+两端手柄），拖动后折点真的移动了',
+      p2.waypointHandles >= 1 && p2.endpointHandles === 2 && p2.phaseAtWaypointDown === 'draggingWaypoint' && p2.waypointMoved === true,
+      p2
+    )
+    check(
+      'P2 端点重连：抓端点拖动有预览，松手后连线落到目标节点上',
+      p2.phaseAtEndpointDown === 'draggingEndpoint' && p2.endpointPreview === true && p2.reconnectLanded === true,
+      p2
+    )
+    check('P2 泳道：水平泳道能放置，标题条按共享底色绘制', p2.hasSwimlaneH === true && p2.swimlaneHeaderRects >= 1, p2)
+
     const trusted = await win.webContents.executeJavaScript('window.__dsTrustedPointer')
     log('真实指针事件: ' + JSON.stringify(trusted))
     check('环境隔离：没有被真实鼠标事件污染（isTrusted 计数为 0）', trusted.move === 0 && trusted.down === 0 && trusted.up === 0, trusted)
@@ -822,13 +1050,15 @@ app.whenReady().then(async () => {
   const failed = checks.filter((c) => !c.ok)
   log(`断言汇总: ${checks.length - failed.length}/${checks.length} 通过`)
   for (const f of failed) log('  · 未通过：' + f.name)
-  require('node:fs').writeFileSync(path.join(__dirname, 'smoke-result.txt'), results.join('\n'), 'utf8')
+  require('node:fs').writeFileSync(RESULT_FILE, results.join('\n'), 'utf8')
   console.log(failed.length ? `\n冒烟测试失败：${failed.length} 项断言未通过` : '\n冒烟测试全部通过')
   /**
    * 退出码必须跟着断言走。
    * 这个脚本以前无论断言红绿都 app.quit()（退出码恒 0），挂在 bat / CI 里只是个装饰；
    * 现在有一条断言不过就非零退出，"位移 ≤3px"这类承诺才真的有人守。
    */
+  // 正常跑完就把看门狗撤掉，别让它在一个已经结束的进程里再响一次
+  if (watchdog) clearTimeout(watchdog)
   app.exit(failed.length ? 1 : 0)
 })
 

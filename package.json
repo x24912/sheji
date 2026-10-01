@@ -1,6 +1,6 @@
 {
   "name": "diagram-studio",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "AI 绘图桌面应用：SQL→E-R 图 & 文字→功能结构图/流程图（对齐毕设云）",
   "main": "./out/main/index.js",
   "author": "diagram-studio",

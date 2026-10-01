@@ -72,6 +72,8 @@ export const SHAPE_GROUPS: ShapeGroup[] = [
       S('role', '角色', '角色', 76, 84),
       S('system', '系统边界', '系统', 300, 220),
       S('swimlane', '泳道', '泳道', 720, 180),
+      S('swimlaneH', '水平泳道', '泳道', 760, 190),
+      S('swimlaneV', '垂直泳道', '泳道', 240, 580),
       S('text', '纯文本', '文字', 120, 30)
     ]
   }
@@ -98,7 +100,10 @@ export function makeNode(def: ShapeDef, x: number, y: number, id: string): Node 
     x: Math.round(x - def.w / 2),
     y: Math.round(y - def.h / 2),
     w: def.w,
-    h: def.h
+    h: def.h,
+    // 泳道是"容器"：默认压到最底层（zIndex 缺省按 0 算），
+    // 否则后放的泳道会盖住放在它里面的流程节点，看起来像节点消失了。
+    ...(def.type.startsWith('swimlane') ? { zIndex: -1 } : {})
   }
 }
 

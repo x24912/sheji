@@ -1,9 +1,55 @@
-import type { DiagramSettings, Edge, EdgeDirection, Node } from '../types/diagram'
+import type { DiagramSettings, Edge, EdgeArrow, EdgeDirection, Node, PortId } from '../types/diagram'
 import { estimateTextWidth } from './text'
 
 export interface Pt {
   x: number
   y: number
+}
+
+/**
+ * 连线是否虚线。
+ *
+ * 三条来源的优先级：新字段 `lineStyle` > 旧字段 `dashed` > 语义推导
+ * （include/extend 关系一直画成虚线）。旧项目文件里只有 `dashed`，
+ * 所以这里必须保留旧判据，否则打开老图会发现虚线变实线。
+ */
+export function edgeDashedOf(edge: Edge): boolean {
+  if (edge.lineStyle) return edge.lineStyle === 'dashed'
+  return edge.dashed === true || edge.branch === 'include' || edge.branch === 'extend'
+}
+
+/**
+ * 连线的箭头方向。
+ *
+ * 缺省规则刻意与 v0.8 保持一致：**没写 arrow 字段的边，只有原本画虚线的那些才带箭头**
+ * （include/extend、以及手工标为虚线的边）。这样：
+ *  · 打开旧项目文件 → 观感与 v0.8 完全一样，不会突然冒出一堆箭头；
+ *  · v0.9 手绘/生成的流程图连线会显式写 arrow: 'end'，从而真正带上箭头
+ *    （在这之前实线连线根本没有箭头，手绘流程图缺它就不成立）。
+ */
+export function edgeArrowOf(edge: Edge): EdgeArrow {
+  if (edge.arrow) return edge.arrow
+  return edgeDashedOf(edge) ? 'end' : 'none'
+}
+
+/** 端口 id 与连线方向同名（top/right/bottom/left），auto 表示"朝对面求边界交点" */
+function portDirection(port: PortId | undefined): EdgeDirection {
+  return port && port !== 'auto' ? port : 'auto'
+}
+
+/**
+ * 连线一端的锚点：指定了端口就落在该侧中点，否则朝 `toward` 求形状边界交点。
+ * `toward` 由调用方按走线方式给出（折点走线朝第一个折点、直线朝对面节点），
+ * 保证与 v0.8 的既有数学完全一致。
+ */
+function edgeEnd(node: Node, port: PortId | undefined, toward: Pt): Pt {
+  if (port && port !== 'auto') return anchorPoint(node, port)
+  return boundaryPoint(node, toward)
+}
+
+/** 端口锚点（画布上画连接点小圆、拖拽连线时都用它） */
+export function portAnchor(node: Node, port: PortId): Pt {
+  return anchorPoint(node, portDirection(port))
 }
 
 /** 节点中心 */
@@ -358,15 +404,18 @@ export function placeEdgeLabels(
 export function edgeRouteFor(edge: Edge, from: Node, to: Node, obstacles: Node[]): Pt[] {
   if (edge.points && edge.points.length >= 2) return edge.points.map((p) => ({ x: p.x, y: p.y }))
   // 折点可能被手工改坏（NaN/Infinity 会让整条 path 的 d 变成非法值，连线直接消失），
-  // 先过滤；活下来的不足 2 个就当作没设过折点，继续走后面的走线方式判断。
+  // 先过滤；活下来的不足 1 个就当作没设过折点，继续走后面的走线方式判断。
   const wps: Pt[] = (edge.waypoints ?? []).filter(
     (p): p is Pt => !!p && Number.isFinite(p.x) && Number.isFinite(p.y)
   )
-  if (wps.length >= 2) {
+  // 门槛从 2 降到 1（P2）：只留一个折点就是"一个拐弯"，是完全正当的手绘意图。
+  // 早先要求 ≥2 才生效，结果是"双击连线加一个折点、松手就没了"。
+  if (wps.length >= 1) {
     // 端点朝向不另算一次「按下方向」：boundaryPoint 直接朝第一个折点求边界交点，
     // 与自动路由同一套数学，也省得 direction 与折点打架时出现两种结果。
-    const a = boundaryPoint(from, { x: wps[0].x, y: wps[0].y })
-    const b = boundaryPoint(to, { x: wps[wps.length - 1].x, y: wps[wps.length - 1].y })
+    // 指定了端口时改用端口锚点 —— 用户从某个连接点拉出来的线，就该钉在那个连接点上。
+    const a = edgeEnd(from, edge.ports?.from, { x: wps[0].x, y: wps[0].y })
+    const b = edgeEnd(to, edge.ports?.to, { x: wps[wps.length - 1].x, y: wps[wps.length - 1].y })
     // 折点本身也可能被摆到节点里，那时端点交点会退化成节点中心，
     // 与自动路由里 clipPolylineEnds 的处理完全一致，不必特殊对待。
     if (allFinitePt(a) && allFinitePt(b)) return [a, ...wps.map((p) => ({ x: p.x, y: p.y })), b]
@@ -374,7 +423,7 @@ export function edgeRouteFor(edge: Edge, from: Node, to: Node, obstacles: Node[]
   // 直线与曲线都只要两个边界交点（pathStraight / pathCurve 负责渲染），
   // 因此这里刻意不做避障：用户选了直线/曲线，就该看到一条直的/顺的线。
   if (edge.routing === 'straight') {
-    return [boundaryPoint(from, to), boundaryPoint(to, from)]
+    return [edgeEnd(from, edge.ports?.from, to), edgeEnd(to, edge.ports?.to, from)]
   }
   if (edge.routing === 'curved') {
     /**
@@ -385,12 +434,14 @@ export function edgeRouteFor(edge: Edge, from: Node, to: Node, obstacles: Node[]
      * 中间点沿垂直于连线的方向外拱，弧度取弦长的 15%（上限 60），
      * 这样近距离的小箭头不会被甩出夸张的大弧，长连线又能明显看出是弯的。
      */
-    const a = boundaryPoint(from, to)
-    const b = boundaryPoint(to, from)
+    const a = edgeEnd(from, edge.ports?.from, to)
+    const b = edgeEnd(to, edge.ports?.to, from)
     return [a, curvedMidpoint(a, b), b]
   }
-  const fd: EdgeDirection = edge.direction?.from && edge.direction.from !== 'auto' ? edge.direction.from : 'auto'
-  const td: EdgeDirection = edge.direction?.to && edge.direction.to !== 'auto' ? edge.direction.to : 'auto'
+  const fd: EdgeDirection =
+    edge.direction?.from && edge.direction.from !== 'auto' ? edge.direction.from : portDirection(edge.ports?.from)
+  const td: EdgeDirection =
+    edge.direction?.to && edge.direction.to !== 'auto' ? edge.direction.to : portDirection(edge.ports?.to)
   return routeEdge(from, to, fd, td, obstacles)
 }
 

@@ -76,7 +76,15 @@ export function generateFlowchart(input: FlowchartInput): Diagram {
         from: tn.id,
         to: child.id,
         label: child.branch,
-        branch: child.branch
+        branch: child.branch,
+        /**
+         * 流程图连线必须带箭头（P2 补）。
+         *
+         * v0.8 及以前只有虚线连线才挂 marker-end，而流程图连线都是实线 ——
+         * 也就是说**生成出来的流程图一个箭头都没有**，这对手绘/生成的流程图都不成立。
+         * 这里显式写 arrow，画布 / SVG / drawio 三处都会画出箭头。
+         */
+        arrow: 'end'
       })
       place(child)
     }

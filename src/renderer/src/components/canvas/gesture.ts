@@ -1,5 +1,7 @@
+import type { PortId } from '../../types/diagram'
 import type { Pt } from '../../utils/geom'
 import { bboxOf, clipGuides, snapBox, type Box, type Guide } from '../../utils/align'
+import { moveWaypoint } from '../../utils/edgeEdit'
 
 /**
  * 画布交互状态机（P0 地基 → P1 扩展）。
@@ -40,6 +42,10 @@ export type GesturePhase =
   | 'panning' // 正在平移画布
   | 'pendingMarquee' // 已按在空白处，还没超过阈值（可能变成框选）
   | 'marquee' // 正在拖出选择框
+  // ---- P2：流程图"完全手绘"靠的就是下面三个状态 ----
+  | 'connecting' // 从节点的连接点拖出一条新连线
+  | 'draggingWaypoint' // 拖动已有连线的折点
+  | 'draggingEndpoint' // 拖动连线的端点，重连到别的节点/连接点
 
 /** 触发手势的指针信息 */
 export interface PointerInfo {
@@ -117,9 +123,54 @@ export interface GestureState {
   drag: DragPayload | null
   pan: PanPayload | null
   marquee: MarqueePayload | null
+  /** P2：拖拽连线中的状态 */
+  connect: ConnectPayload | null
+  /** P2：拖折点 / 拖端点中的状态 */
+  edit: EdgeEditPayload | null
 }
 
-export const IDLE: GestureState = { phase: 'idle', pointerId: null, drag: null, pan: null, marquee: null }
+/** 拖拽连线的状态（P2） */
+export interface ConnectPayload {
+  /** 起点节点 */
+  fromId: string
+  /** 起点连接点（top/right/bottom/left） */
+  fromPort: PortId
+  /** 起点锚点（世界坐标，由调用方按端口算好传进来） */
+  fromAnchor: Pt
+  /** 当前指针的世界坐标 */
+  current: Pt
+  /** 当前吸附到的落点（预览时高亮用）；null 表示还没落到任何节点上 */
+  target: { nodeId: string; port: PortId } | null
+}
+
+/** 折点 / 端点编辑状态（P2） */
+export interface EdgeEditPayload {
+  edgeId: string
+  /** 拖动折点时的下标；拖动端点时为 null */
+  waypointIndex: number | null
+  /** 这条连线当前的折点快照（拖动折点时以它为基准，避免逐帧累加漂移） */
+  waypoints: Pt[]
+  /** 拖动哪个端点（waypointIndex 为 null 时有效） */
+  end: 'from' | 'to' | null
+  /** 端点重连时，另一端锚点的世界坐标（预览线要从它画到指针） */
+  otherAnchor: Pt | null
+  /** 当前指针的世界坐标 */
+  current: Pt
+  /** 当前吸附到的落点 */
+  target: { nodeId: string; port: PortId } | null
+  /** 是否已经产生过实际修改（用于决定松手时是否写历史） */
+  changed: boolean
+}
+
+export const IDLE: GestureState = {
+  phase: 'idle',
+  pointerId: null,
+  drag: null,
+  pan: null,
+  marquee: null,
+  connect: null,
+  edit: null
+}
 
 /** 超过这个屏幕像素才算"拖动"，低于则视为单击 */
 export const DRAG_THRESHOLD_PX = 0.5
@@ -166,6 +217,13 @@ export type GestureEvent =
       additive?: boolean
       /** 空白拖动是否解释为"平移"（旧版兼容）；缺省 false = 框选 */
       blankDragPan?: boolean
+      // ---- P2：三种新的按下语义。三选一，互斥 ----
+      /** 从某个连接点拉出一条新连线 */
+      connectStart?: { fromId: string; fromPort: PortId; fromAnchor: Pt }
+      /** 抓住某条连线的第 index 个折点 */
+      waypointDrag?: { edgeId: string; index: number; waypoints: Pt[]; current: Pt }
+      /** 抓住某条连线的某个端点去重连 */
+      endpointDrag?: { edgeId: string; end: 'from' | 'to'; otherAnchor: Pt; current: Pt }
     }
   | {
       type: 'pointerMove'
@@ -178,6 +236,8 @@ export type GestureEvent =
       snapToGrid?: boolean
       gridSize?: number
       smartGuides?: boolean
+      /** P2：拖拽连线/端点重连时，指针当前落到哪个节点的哪个连接点上（null = 没落到节点上） */
+      dropTarget?: { nodeId: string; port: PortId } | null
     }
   | { type: 'pointerUp'; pointer: PointerInfo }
   | { type: 'pointerCancel' }
@@ -208,6 +268,17 @@ export interface GestureEffects {
   dropCopies?: Array<{ id: string; startX: number; startY: number; dx: number; dy: number }>
   /** 右键菜单：在空白处按下右键 */
   contextMenu?: { x: number; y: number }
+  // ---- P2：连线编辑（拖拽连线 / 折点 / 端点重连）----
+  /** 连线中的预览线（世界坐标）。target 为高亮落点，null 表示没落在任何节点上 */
+  connectPreview?: { from: Pt; to: Pt; target: { nodeId: string; port: PortId } | null } | null
+  /** 拖拽连线完成：松手时落在了某个节点上 */
+  connectDrop?: { fromId: string; fromPort: PortId; toId: string; toPort: PortId }
+  /** 折点被拖动：直接给出完整的新折点数组，调用方不必再算一次 */
+  waypointChange?: { edgeId: string; waypoints: Pt[] }
+  /** 端点重连的预览（另一端锚点 → 当前指针） */
+  endpointPreview?: { edgeId: string; end: 'from' | 'to'; to: Pt } | null
+  /** 端点重连完成 */
+  reconnect?: { edgeId: string; end: 'from' | 'to'; nodeId: string; port: PortId }
 }
 
 export interface GestureResult {
@@ -334,7 +405,9 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
               startTx: tx,
               startTy: ty
             },
-            marquee: null
+            marquee: null,
+            connect: null,
+            edit: null
           },
           effects: {}
         }
@@ -346,6 +419,71 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
         startTx: tx,
         startTy: ty
       })
+
+      /**
+       * ---- P2：连线编辑手势 ----
+       *
+       * 优先级刻意排在"拖动节点"之前：折点手柄和端点手柄就压在节点附近，
+       * 事件在各处已经做过命中判定，这里只是按语义分流 —— 谁被抓住就归谁，
+       * 不该再退化成"拖动节点"。
+       */
+      if (event.waypointDrag) {
+        const { edgeId, index, waypoints, current } = event.waypointDrag
+        return {
+          state: {
+            ...IDLE,
+            phase: 'draggingWaypoint',
+            pointerId: pointer.pointerId,
+            edit: {
+              edgeId,
+              waypointIndex: index,
+              waypoints,
+              end: null,
+              otherAnchor: null,
+              current,
+              target: null,
+              changed: false
+            }
+          },
+          effects: {}
+        }
+      }
+      if (event.endpointDrag) {
+        const { edgeId, end, otherAnchor, current } = event.endpointDrag
+        return {
+          state: {
+            ...IDLE,
+            phase: 'draggingEndpoint',
+            pointerId: pointer.pointerId,
+            edit: {
+              edgeId,
+              waypointIndex: null,
+              waypoints: [],
+              end,
+              otherAnchor,
+              current,
+              target: null,
+              changed: false
+            }
+          },
+          effects: {}
+        }
+      }
+      if (event.connectStart) {
+        const { fromId, fromPort, fromAnchor } = event.connectStart
+        const current = event.world ?? fromAnchor
+        return {
+          state: {
+            ...IDLE,
+            phase: 'connecting',
+            pointerId: pointer.pointerId,
+            connect: { fromId, fromPort, fromAnchor, current, target: null }
+          },
+          // 立刻给一条"从锚点到按下点"的预览线：状态切换与视觉反馈同一帧发生，
+          // 否则用户会觉得"按下去没反应"。
+          effects: { connectPreview: { from: fromAnchor, to: current, target: null } }
+        }
+      }
 
       if (node) {
         // 固定布局 / 锁定：只允许选中，不进入拖动
@@ -391,7 +529,9 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
               lastDy: 0
             },
             pan: null,
-            marquee: null
+            marquee: null,
+            connect: null,
+            edit: null
           },
           effects
         }
@@ -400,7 +540,7 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
       // 空白处：【P1】缺省是框选；打开兼容开关（或按着空格/中键）才是平移
       if (event.blankDragPan === true) {
         return {
-          state: { phase: 'pendingPan', pointerId: pointer.pointerId, drag: null, pan: panPayload(), marquee: null },
+          state: { phase: 'pendingPan', pointerId: pointer.pointerId, drag: null, pan: panPayload(), marquee: null, connect: null, edit: null },
           effects: {}
         }
       }
@@ -416,7 +556,9 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
             currentWorld: anchor,
             additive: event.additive === true,
             base: event.selectedBefore ?? []
-          }
+          },
+          connect: null,
+          edit: null
         },
         effects: {}
       }
@@ -427,6 +569,37 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
       if (state.pointerId !== null && pointer.pointerId !== state.pointerId) return { state, effects: {} }
       // scale 兜底，避免除零
       const k = scale > 0 ? scale : 1
+
+      // ---- P2：连线编辑的移动处理 ----
+      if (state.phase === 'connecting' && state.connect) {
+        const target = event.dropTarget ?? null
+        return {
+          state: { ...state, connect: { ...state.connect, current: world, target } },
+          effects: { connectPreview: { from: state.connect.fromAnchor, to: world, target } }
+        }
+      }
+      if (state.phase === 'draggingWaypoint' && state.edit) {
+        if (state.edit.waypointIndex === null) return { state, effects: {} }
+        // 以"按下时的折点快照"为基准改第 index 个点：逐帧累加会让折点越拖越快，
+        // 与节点拖动踩过的是同一个坑。
+        const waypoints = moveWaypoint(state.edit.waypoints, state.edit.waypointIndex, world)
+        return {
+          state: { ...state, edit: { ...state.edit, current: world, changed: true } },
+          effects: {
+            // 只在第一次移动时提交历史：一次拖拽 = 一条可撤销记录，
+            // 而不是几十条（拖折点会逐帧下发）
+            commitHistory: !state.edit.changed,
+            waypointChange: { edgeId: state.edit.edgeId, waypoints }
+          }
+        }
+      }
+      if (state.phase === 'draggingEndpoint' && state.edit && state.edit.end) {
+        const target = event.dropTarget ?? null
+        return {
+          state: { ...state, edit: { ...state.edit, current: world, target, changed: true } },
+          effects: { endpointPreview: { edgeId: state.edit.edgeId, end: state.edit.end, to: world } }
+        }
+      }
 
       if (state.phase === 'pendingDrag' && state.drag) {
         const dScreen = Math.hypot(
@@ -486,6 +659,32 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
       if (state.pointerId !== null && event.pointer.pointerId !== state.pointerId) return { state, effects: {} }
       const effects: GestureEffects = {}
 
+      // ---- P2：连线编辑的收尾 ----
+      if (state.phase === 'connecting' && state.connect) {
+        // 落在别的节点上才算连成；落在自己身上或空白处就当取消（不产生悬空连线）
+        if (state.connect.target && state.connect.target.nodeId !== state.connect.fromId) {
+          effects.connectDrop = {
+            fromId: state.connect.fromId,
+            fromPort: state.connect.fromPort,
+            toId: state.connect.target.nodeId,
+            toPort: state.connect.target.port
+          }
+        }
+        effects.connectPreview = null
+      }
+      if (state.phase === 'draggingEndpoint' && state.edit && state.edit.end) {
+        if (state.edit.target) {
+          effects.reconnect = {
+            edgeId: state.edit.edgeId,
+            end: state.edit.end,
+            nodeId: state.edit.target.nodeId,
+            port: state.edit.target.port
+          }
+        }
+        effects.endpointPreview = null
+      }
+      // 折点在移动过程中已经逐帧下发（waypointChange），松手时不需要额外副作用
+
       // 按下空白但没有拖动 → 视为"点击空白"，取消选择
       if (state.phase === 'pendingPan') effects.clearSelection = true
 
@@ -513,10 +712,16 @@ function reduceInner(state: GestureState, event: GestureEvent): GestureResult {
 
     case 'pointerCancel':
     case 'blur':
-    case 'cancel':
+    case 'cancel': {
       // 回滚到空闲。不在这里撤销位移：拖动过程中的中间态已经写进 store，
       // 由用户 Ctrl+Z 处理，此前置的 commitHistory 保证了这一步可撤销。
-      return idle()
+      // P2：连线预览这类"只在手势期间存在"的浮层必须在这里显式清掉，
+      // 否则窗口失焦后会留下一条永远跟着鼠标的幽灵线。
+      const effects: GestureEffects = {}
+      if (state.phase === 'connecting') effects.connectPreview = null
+      if (state.phase === 'draggingEndpoint') effects.endpointPreview = null
+      return idle(effects)
+    }
     default:
       return { state, effects: {} }
   }
@@ -547,7 +752,7 @@ function dragMove(
     y: m.startY + snapped.dy
   }))
   return {
-    state: { phase: 'dragging', pointerId: pointer.pointerId, drag: nextDrag, pan: null, marquee: null },
+    state: { phase: 'dragging', pointerId: pointer.pointerId, drag: nextDrag, pan: null, marquee: null, connect: null, edit: null },
     effects: {
       commitHistory: firstMove,
       moveMany: moves,

@@ -31,6 +31,7 @@ export type ShapeKind =
   | 'manualInput' // 手动输入（顶边右倾）
   | 'subprocess' // 子流程（矩形 + 左右竖线）
   | 'connector' // 连接点（居中小圆）
+  | 'swimlane' // 泳道（矩形 + 标题条；P2 水平/垂直两种朝向）
 
 export interface NodeShapeSpec {
   kind: ShapeKind
@@ -76,7 +77,11 @@ export const SHAPE_SPECS: Record<string, NodeShapeSpec> = {
   // 不能给它 rect：主题色是 fill/stroke 都是 none，会得到一个"看不见但确实存在"
   // 的矩形 —— 命中框、导出物里都多出一个元素，将来改主题色时还会突然显形。
   annotation: { kind: 'none', radius: 0, shadow: false, haloEllipse: false },
-  swimlane: { kind: 'boundary', radius: 8, shadow: false, haloEllipse: false }
+  swimlane: { kind: 'boundary', radius: 8, shadow: false, haloEllipse: false },
+  // P2：水平/垂直泳道。用同一种画法（矩形 + 标题条），朝向由类型决定，
+  // 这样画布、SVG、drawio 三处只认 swimlaneParts 一份几何。
+  swimlaneH: { kind: 'swimlane', radius: 6, shadow: false, haloEllipse: false },
+  swimlaneV: { kind: 'swimlane', radius: 6, shadow: false, haloEllipse: false }
 }
 
 const FALLBACK: NodeShapeSpec = { kind: 'rect', radius: 6, shadow: true, haloEllipse: false }
@@ -205,6 +210,43 @@ export function connectorCircle(b: Box): { cx: number; cy: number; r: number } {
     cx: b.x + b.w / 2,
     cy: b.y + b.h / 2,
     r: Math.max(4, Math.min(b.w, b.h) / 2)
+  }
+}
+
+/** 泳道朝向：h = 流程横向走（标题条在左），v = 流程纵向走（标题条在上） */
+export type SwimlaneOrientation = 'h' | 'v'
+
+export function swimlaneOrientation(type: NodeType | string): SwimlaneOrientation {
+  return type === 'swimlaneV' ? 'v' : 'h'
+}
+
+/**
+ * 泳道标题条的固定尺寸。
+ *
+ * 刻意用常量而不是"按比例算"：drawio 的泳道样式只认一个 startSize（固定像素），
+ * 按比例算的话同一条泳道在画布上和导出到 draw.io 之后标题条宽度会不一样。
+ */
+export const SWIMLANE_HEADER_W = 44
+export const SWIMLANE_HEADER_H = 38
+
+/**
+ * 泳道几何：把整个矩形切成"标题条 + 内容区"两块。
+ *
+ * 画布、SVG 导出、drawio 导出都从这里取，避免出现"屏幕上标题条 44 宽、
+ * 导出后变成别的数"这类漂移（v0.8 之前每加一个形状都要在四处各写一遍，就是这么漂的）。
+ */
+export function swimlaneParts(b: Box, orientation: SwimlaneOrientation): { header: Box; body: Box } {
+  if (orientation === 'v') {
+    const h = Math.min(SWIMLANE_HEADER_H, Math.max(0, b.h))
+    return {
+      header: { x: b.x, y: b.y, w: b.w, h },
+      body: { x: b.x, y: b.y + h, w: b.w, h: Math.max(0, b.h - h) }
+    }
+  }
+  const w = Math.min(SWIMLANE_HEADER_W, Math.max(0, b.w))
+  return {
+    header: { x: b.x, y: b.y, w, h: b.h },
+    body: { x: b.x + w, y: b.y, w: Math.max(0, b.w - w), h: b.h }
   }
 }
 
@@ -374,6 +416,20 @@ export function labelLayout(type: NodeType, b: Box, fontSize: number): LabelLayo
         startX: b.x + 12,
         startY: b.y + 18
       }
+    case 'swimlane': {
+      // 泳道标题写在标题条正中：水平泳道是左侧窄条（文字会折行），垂直泳道是顶部横条
+      const header = swimlaneParts(b, swimlaneOrientation(type)).header
+      const cx = header.x + header.w / 2
+      const cy = header.y + header.h / 2
+      return {
+        cx,
+        cy,
+        maxWidth: Math.max(12, header.w - 8),
+        anchor: 'middle',
+        startX: cx,
+        startY: cy
+      }
+    }
     case 'none':
       return {
         cx: b.x,

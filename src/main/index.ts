@@ -11,7 +11,7 @@ function createWindow(): void {
     show: false,
     backgroundColor: '#f5f6f8',
     autoHideMenuBar: true,
-    title: 'Diagram Studio 论文绘图工具 v0.8.0',
+    title: 'Diagram Studio 论文绘图工具 v0.9.0',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false

@@ -1,12 +1,13 @@
 import type { Diagram, DiagramSettings, Edge, Node } from '../types/diagram'
 import { FONT_FAMILIES } from '../types/diagram'
-import { edgeRouteFor, pathCurve, pathD, pathStraight, placeEdgeLabels } from '../utils/geom'
+import { edgeArrowOf, edgeDashedOf, edgeRouteFor, pathCurve, pathD, pathStraight, placeEdgeLabels } from '../utils/geom'
 import {
   EDGE_COLOR,
   MUTED_TEXT_COLOR,
   NODE_TEXT_COLOR,
   SHADOW_FILTER_ID,
   STROKE_WIDTH,
+  SWIMLANE_HEADER_FILL,
   TABLE_ZEBRA,
   nodeTheme
 } from '../theme/theme'
@@ -24,7 +25,9 @@ import {
   pointsToString,
   shapeSpec,
   stickmanParts,
-  subprocessBars
+  subprocessBars,
+  swimlaneOrientation,
+  swimlaneParts
 } from '../theme/shapeRegistry'
 import { wrapTextByWidth } from '../utils/text'
 
@@ -43,6 +46,13 @@ function fontFamily(s: DiagramSettings): string {
 
 /** 导出物不应可拖拽/可选中（WPS、Illustrator、浏览器打开时都不会拖出虚影） */
 const ND = ' draggable="false"'
+
+/**
+ * 泳道标题条填充色。
+ *
+ * 取自 theme 的共享常量（画布 / SVG / drawio 三处必须同一个值）：
+ * 颜色一旦各写各的，就会出现"屏幕上标题条是浅灰、导出后变成白的"这类漂移。
+ */
 
 /** 与画布一致的投影（导出后观感才和屏幕上一样） */
 function shadowAttr(node: Node): string {
@@ -138,6 +148,26 @@ function shapeOf(node: Node, s: DiagramSettings): string {
     }
     case 'boundary':
       return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" fill="#f8fafc" fill-opacity="0.65" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="7 5"${ND}/>`
+    case 'swimlane': {
+      // P2 的 swimlaneH（标题条在左，44 宽）/ swimlaneV（标题条在上，38 高）都落到这一支：
+      // 两者的 spec.kind 都是 'swimlane'，朝向只能按 node.type 问 shapeRegistry。
+      // 标题条与分隔线的位置全部取自 swimlaneParts —— 与画布是同一份几何，
+      // 若在这里自己按比例算，导出物里的标题条宽度就会和屏幕上不一样。
+      const orientation = swimlaneOrientation(node.type)
+      const { header, body } = swimlaneParts(node, orientation)
+      const ln = `stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"${dash}${ND}`
+      // 标题条只填色不描边：外框那笔已经画过外沿，再描一圈会在内侧多出半像素的双线；
+      // 内沿由下面这条分隔线负责，三个元素各管一件事。
+      const divider =
+        orientation === 'v'
+          ? `<line x1="${x}" y1="${body.y}" x2="${x + w}" y2="${body.y}" ${ln}/>`
+          : `<line x1="${body.x}" y1="${y}" x2="${body.x}" y2="${y + h}" ${ln}/>`
+      return g(
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>` +
+          `<rect x="${header.x}" y="${header.y}" width="${header.w}" height="${header.h}" rx="${spec.radius}" fill="${SWIMLANE_HEADER_FILL}"${ND}/>` +
+          divider
+      )
+    }
     case 'none':
       return ''
     case 'table': {
@@ -251,11 +281,16 @@ export function diagramToSvg(diagram: Diagram, padding = 30): string {
     const pts = edgeRouteFor(e, from, to, obstacles)
     const routing = e.routing ?? 'orthogonal'
     const d = routing === 'straight' ? pathStraight(pts) : routing === 'curved' ? pathCurve(pts) : pathD(pts, 10)
-    const dashed = e.dashed || e.branch === 'include' || e.branch === 'extend'
+    const dashed = edgeDashedOf(e)
+    const arrow = edgeArrowOf(e)
     const label = e.cardinality ?? e.label ?? e.branch
-    // 虚线边补箭头，与画布上的渲染保持一致（否则导出的 include/extend 关系会丢箭头）
+    // 箭头一律问 edgeArrowOf：它替我们把"没写 arrow 字段的旧边只有虚线才带箭头"这条
+    // v0.8 兼容规则判好了，这里再自己写一份 dashed 判断迟早会和画布走岔。
+    // 实线连线过去根本没有 marker-end，手绘流程图的箭头就是这么丢的。
+    const markerStart = arrow === 'start' || arrow === 'both' ? ' marker-start="url(#arrowstart)"' : ''
+    const markerEnd = arrow === 'end' || arrow === 'both' ? ' marker-end="url(#arrowhead)"' : ''
     edgeParts.push(
-      `<path d="${d}" fill="none" stroke="${EDGE_COLOR}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"${dashed ? ' stroke-dasharray="6 4" marker-end="url(#arrowhead)"' : ''}/>`
+      `<path d="${d}" fill="none" stroke="${EDGE_COLOR}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"${dashed ? ' stroke-dasharray="6 4"' : ''}${markerStart}${markerEnd}/>`
     )
     if (label) labelItems.push({ id: e.id, label, pts, from, to })
   }
@@ -281,6 +316,10 @@ export function diagramToSvg(diagram: Diagram, padding = 30): string {
     `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(w)}" height="${Math.ceil(h)}" viewBox="${x} ${y} ${w} ${h}">\n` +
     `<defs>` +
     `<marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto"><path d="M0,0.7 L7.5,3 L0,5.3 Z" fill="${EDGE_COLOR}"/></marker>` +
+    // 起点箭头：orient="auto" 会把 marker 的 +x 旋到线的行进方向，而出发箭头要"朝后"，
+    // 所以路径相对 arrowhead 左右镜像（尖端落在 x=0），refX 取 7.5-7.2=0.3，
+    // 让尖端正好贴在线的起点上 —— 与终点箭头贴住终点的距离一致。
+    `<marker id="arrowstart" markerWidth="7.5" markerHeight="6" refX="0.3" refY="3" orient="auto"><path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill="${EDGE_COLOR}"/></marker>` +
     // 与画布同款投影：导出后插进 Word 也保留屏幕上的层次感
     `<filter id="${SHADOW_FILTER_ID}" x="-25%" y="-25%" width="150%" height="150%">` +
     `<feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.16"/>` +

@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import type { DiagramSettings, Edge } from '../../types/diagram'
 import { EDGE_COLOR, SELECT_COLOR } from '../../theme/theme'
-import { pathCurve, pathD, pathStraight, type Pt } from '../../utils/geom'
+import { edgeArrowOf, edgeDashedOf, pathCurve, pathD, pathStraight, type Pt } from '../../utils/geom'
 
 export interface LabelBox {
   /** 标签中心点 */
@@ -34,9 +34,20 @@ function EdgeShapeImpl(props: EdgeShapeProps): JSX.Element {
       : routing === 'curved'
         ? pathCurve(points)
         : pathD(points, 10)
-  const isDashed = edge.dashed || edge.branch === 'include' || edge.branch === 'extend'
+  /**
+   * 线型与箭头都走 geom 里的判定函数（画布 / SVG / drawio 三处共用同一份规则）。
+   *
+   * 这里修掉一个 v0.8 及以前的老毛病：只有虚线连线才挂 `marker-end`，
+   * **实线连线根本没有箭头** —— 手绘流程图缺了它就不成立。
+   * 缺省规则保持兼容（没写 arrow 字段的旧边只有原本是虚线的才带箭头），
+   * 所以打开旧项目文件观感不变，新画的线才带箭头。
+   */
+  const isDashed = edgeDashedOf(edge)
+  const arrow = edgeArrowOf(edge)
   const color = selected ? SELECT_COLOR : EDGE_COLOR
   const strokeW = selected ? 2.2 : 1.4
+  const headId = selected ? 'arrowheadSel' : 'arrowhead'
+  const tailId = selected ? 'arrowtailSel' : 'arrowtail'
 
   return (
     <g data-edge-id={edge.id} className={`edge ${selected ? 'selected' : ''}`} style={{ cursor: 'pointer' }}>
@@ -50,7 +61,8 @@ function EdgeShapeImpl(props: EdgeShapeProps): JSX.Element {
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeDasharray={isDashed ? '6 5' : undefined}
-        markerEnd={isDashed ? 'url(#arrowhead)' : undefined}
+        markerEnd={arrow === 'end' || arrow === 'both' ? `url(#${headId})` : undefined}
+        markerStart={arrow === 'start' || arrow === 'both' ? `url(#${tailId})` : undefined}
       />
       {label && labelBox && (
         <g transform={`translate(${labelBox.x}, ${labelBox.y})`} pointerEvents="none">

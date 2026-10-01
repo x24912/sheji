@@ -25,6 +25,10 @@ export type NodeType =
   | 'connector' // 连接点（小圆，跨页接续）
   | 'annotation' // 注释（无填充文本框）
   | 'swimlane' // 泳道（虚线分区容器）
+  // P2：水平/垂直泳道。差别只在标题条的位置 ——
+  // 水平泳道流程往右走，标题竖排在左侧；垂直泳道流程往下走，标题横排在上方。
+  | 'swimlaneH'
+  | 'swimlaneV'
 
 /** 连线走线方式；缺省按 orthogonal（旧行为，旧项目文件没有这个字段） */
 export type EdgeRouting = 'orthogonal' | 'straight' | 'curved'
@@ -105,6 +109,30 @@ export interface Node {
 
 export type EdgeDirection = 'auto' | 'top' | 'right' | 'bottom' | 'left'
 
+/**
+ * 连线端点锚位（P2 拖拽连线 / 端点重连）。
+ * `auto` 表示"朝对面节点求形状边界交点"（v0.8 及以前的唯一做法，旧项目文件缺字段时也走它）。
+ */
+export type PortId = 'auto' | 'top' | 'right' | 'bottom' | 'left'
+
+export interface EdgePorts {
+  from: PortId
+  to: PortId
+}
+
+/**
+ * 箭头方向（P2）。
+ *
+ * 之所以要单开一个字段：v0.8 之前只有虚线连线才挂 `marker-end`，
+ * 实线（也就是流程图的默认连线）**根本没有箭头** —— 手绘流程图缺了它就不成立。
+ * 缺省值仍是 `'end'`，但旧项目文件里没有这个字段，渲染时按"没有箭头"兼容，
+ * 只有新画的连线才带箭头，避免打开旧图时观感突变。
+ */
+export type EdgeArrow = 'none' | 'end' | 'both' | 'start'
+
+/** 线型（P2）：缺省 solid */
+export type EdgeLineStyle = 'solid' | 'dashed'
+
 export interface Edge {
   id: string
   from: string
@@ -128,6 +156,16 @@ export interface Edge {
   waypoints?: Array<{ x: number; y: number }>
   /** 走线方式；缺省 orthogonal（旧行为） */
   routing?: EdgeRouting
+  /**
+   * 两端锚位（P2）。缺省（不写）等价于两端都是 auto：
+   * 端点落在两个节点的连心线与边界的交点上，与 v0.8 完全一致。
+   * 拖拽连线或拖动端点重连时才会写入具体锚位（top/right/bottom/left）。
+   */
+  ports?: EdgePorts
+  /** 箭头方向（P2）；缺省见 EdgeArrow 注释 */
+  arrow?: EdgeArrow
+  /** 线型（P2）；缺省 solid。旧字段 dashed 仍然生效 */
+  lineStyle?: EdgeLineStyle
 }
 
 export type DiagramKind =

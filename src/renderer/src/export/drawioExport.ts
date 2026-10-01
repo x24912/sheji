@@ -1,5 +1,5 @@
 import type { Diagram, Edge, Node } from '../types/diagram'
-import { autoDirection, edgePath } from '../utils/geom'
+import { autoDirection, edgeArrowOf, edgeDashedOf, edgePath } from '../utils/geom'
 
 /** XML 转义 */
 function esc(s: string): string {
@@ -53,6 +53,21 @@ function nodeStyle(node: Node): string {
       return 'text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;'
     case 'swimlane':
       return base + 'swimlane;horizontal=1;startSize=26;dashed=1;'
+    // ---- P2 泳道 ----
+    // startSize 必须等于画布上标题条的厚度（水平泳道 44 / 垂直泳道 38）：
+    // draw.io 只认固定像素，这里若写成别的数，导出后标题条就比屏幕上宽或窄。
+    //
+    // 注意 horizontal 的含义与我们的命名【相反】：
+    // mxGraph 的 horizontal 描述的是"标题条本身的方向"，不是泳道里流程的流向。
+    //   horizontal=0 → 标题条竖向、贴在左边，startSize = 标题条【宽】
+    //   horizontal=1 → 标题条横向、贴在上边，startSize = 标题条【高】
+    // 我们的 swimlaneH 是"流程横向走、标题条在左（44 宽）"，对应 horizontal=0；
+    // swimlaneV 是"流程纵向走、标题条在上（38 高）"，对应 horizontal=1。
+    // 这里写反的话，厚度 44 会被用到竖向，导出后标题条明显变形。
+    case 'swimlaneH':
+      return base + 'swimlane;horizontal=0;startSize=44;'
+    case 'swimlaneV':
+      return base + 'swimlane;horizontal=1;startSize=38;'
     case 'text':
       return 'text;html=1;align=left;verticalAlign=middle;'
     default:
@@ -99,17 +114,30 @@ export function diagramToDrawio(diagram: Diagram): string {
       .slice(1, -1)
       .map((p) => `<mxPoint x="${p.x}" y="${p.y}"/>`)
       .join('')
-    const dashed = e.dashed || e.branch === 'include' || e.branch === 'extend' ? 'dashed=1;' : ''
+    // 线型与箭头都问 geom 的判定函数，缺省规则（旧边只有虚线才带箭头）只在这一处定义，
+    // 导出层自己再写一份 dashed 判断，迟早会和画布/其它导出走岔。
+    const dashed = edgeDashedOf(e) ? 'dashed=1;' : ''
+    const arrow = edgeArrowOf(e)
+    // draw.io 的 mxGraph 默认是 endArrow=classic，所以"没有箭头"必须显式写 none，
+    // 否则实线连线在 draw.io 里会自己长出箭头，和画布上看到的不是一张图。
+    const arrowStyle =
+      arrow === 'end'
+        ? 'endArrow=classic;startArrow=none;'
+        : arrow === 'start'
+          ? 'endArrow=none;startArrow=classic;'
+          : arrow === 'both'
+            ? 'endArrow=classic;startArrow=classic;'
+            : 'endArrow=none;startArrow=none;'
     const label = e.cardinality ?? e.label ?? e.branch ?? ''
     // 走线方式：draw.io 的曲线就是 orthogonalLoop=0 + curved=1，直线则完全不要 edgeStyle。
     // 折点照旧按显式路径点带过去 —— P2 会真正写 waypoints，现在先把通路铺好。
     const routing = e.routing ?? 'orthogonal'
     const edgeStyle =
       routing === 'straight'
-        ? `${dashed}rounded=0;`
+        ? `${dashed}rounded=0;${arrowStyle}`
         : routing === 'curved'
-          ? `edgeStyle=orthogonalEdgeStyle;rounded=0;curved=1;jettySize=auto;${dashed}`
-          : `edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;${dashed}`
+          ? `edgeStyle=orthogonalEdgeStyle;rounded=0;curved=1;jettySize=auto;${dashed}${arrowStyle}`
+          : `edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;${dashed}${arrowStyle}`
     cells.push(
       `<mxCell id="${id}" value="${esc(label)}" style="${edgeStyle}" edge="1" parent="1" source="${nodeCell.get(e.from)}" target="${nodeCell.get(e.to)}"><mxGeometry relative="1" as="geometry">${innerPoints ? `<Array as="points">${innerPoints}</Array>` : ''}</mxGeometry></mxCell>`
     )
