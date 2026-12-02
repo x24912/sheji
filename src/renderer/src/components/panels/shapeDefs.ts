@@ -25,6 +25,8 @@ export interface ShapeGroup {
   title: string
   /** 该组是否只在流程图里展示（其余图种语义对不上） */
   flowchartOnly: boolean
+  /** 该组是否只在数据流图里展示 */
+  dfdOnly?: boolean
   items: ShapeDef[]
 }
 
@@ -59,6 +61,16 @@ export const SHAPE_GROUPS: ShapeGroup[] = [
       S('annotation', '注释', '说明文字', 132, 44),
       S('connector', '连接点', 'A', 34, 34),
       S('exception', '异常', '异常', 120, 54)
+    ]
+  },
+  {
+    title: '数据流图',
+    flowchartOnly: false,
+    dfdOnly: true,
+    items: [
+      S('external', '外部实体', '外部实体', 116, 48),
+      S('dfdProcess', '处理（编号框）', '处理', 132, 58),
+      S('dataStore', '数据存储', '数据存储', 170, 48)
     ]
   },
   {
@@ -107,8 +119,11 @@ export function makeNode(def: ShapeDef, x: number, y: number, id: string): Node 
   }
 }
 
-/** 某个图种下应该展示哪些组（流程图显示全部，其余只显示通用组） */
+/** 某个图种下应该展示哪些组（流程图显示全部，数据流图显示 DFD 组 + 通用组，其余只显示通用组） */
 export function groupsForKind(kind: string): ShapeGroup[] {
-  if (kind === 'flowchart') return SHAPE_GROUPS
-  return SHAPE_GROUPS.filter((g) => !g.flowchartOnly)
+  return SHAPE_GROUPS.filter((g) => {
+    if (g.flowchartOnly) return kind === 'flowchart'
+    if (g.dfdOnly) return kind === 'dfdTop' || kind === 'dfd0'
+    return true
+  })
 }

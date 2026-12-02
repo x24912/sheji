@@ -71,6 +71,20 @@ function Preview({ def }: { def: ShapeDef }): JSX.Element {
             <line x1={w - 12} y1={3} x2={w - 12} y2={h - 3} stroke={t.stroke} strokeWidth={1} />
           </g>
         )
+      case 'dfdProcess':
+        return (
+          <g>
+            <rect x={2} y={2} width={w - 4} height={h - 4} {...common} />
+            <line x1={2} y1={10} x2={w - 2} y2={10} stroke={t.stroke} strokeWidth={1} />
+          </g>
+        )
+      case 'dataStore':
+        return (
+          <g>
+            <rect x={2} y={2} width={w - 4} height={h - 4} {...common} />
+            <line x1={18} y1={2} x2={18} y2={h - 2} stroke={t.stroke} strokeWidth={1} />
+          </g>
+        )
       case 'start':
       case 'end':
         return <rect x={4} y={4} width={w - 8} height={h - 8} rx={(h - 8) / 2} {...common} />

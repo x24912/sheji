@@ -29,6 +29,11 @@ export type NodeType =
   // 水平泳道流程往右走，标题竖排在左侧；垂直泳道流程往下走，标题横排在上方。
   | 'swimlaneH'
   | 'swimlaneV'
+  // 数据流图（DFD）专用图元。与流程图共用"矩形/菱形"会画不出标准画法：
+  // 处理要带编号表头、数据存储要带 D1 编号格、外部实体在教材里是独立颜色。
+  | 'external' // 外部实体（矩形）
+  | 'dfdProcess' // 处理（顶部编号表头 + 处理名）
+  | 'dataStore' // 数据存储（左侧编号格的开口矩形）
 
 /** 连线走线方式；缺省按 orthogonal（旧行为，旧项目文件没有这个字段） */
 export type EdgeRouting = 'orthogonal' | 'straight' | 'curved'
@@ -55,6 +60,8 @@ export interface NodeData {
   cardinality?: string
   /** 判断分支文字（是/否/自定义） */
   branch?: string
+  /** DFD 编号：处理用 "1" / "2"，数据存储用 "D1" / "D2"（画在表头或左侧编号格里） */
+  code?: string
   /** 用例图：include/extend 标记 */
   rel?: 'include' | 'extend'
   /** 附加样式（如边框颜色），可被 drawio 导出 */
@@ -175,6 +182,9 @@ export type DiagramKind =
   | 'structure'
   | 'usecase'
   | 'flowchart'
+  // 标准数据流图：顶层图（一个系统加工 + 外部实体）与 0 层图（编号加工 + 数据存储）
+  | 'dfdTop'
+  | 'dfd0'
 
 /** 字体系列（对齐毕设云） */
 export type FontFamilyKey = 'default' | 'songti' | 'heiti' | 'yahei' | 'kaiti' | 'fangsong' | 'dengxian'

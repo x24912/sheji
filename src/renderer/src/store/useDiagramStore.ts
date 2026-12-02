@@ -126,7 +126,9 @@ const KIND_TITLES: Record<DiagramKind, string> = {
   erd: 'ERD 表关系图',
   structure: '功能结构图',
   usecase: '角色用例图',
-  flowchart: '业务流程图'
+  flowchart: '业务流程图',
+  dfdTop: '顶层数据流图',
+  dfd0: '0 层数据流图'
 }
 
 const ALL_KINDS = Object.keys(KIND_TITLES) as DiagramKind[]
@@ -155,7 +157,12 @@ const NODE_TYPES = new Set<string>([
   'preparation',
   'connector',
   'annotation',
-  'swimlane'
+  'swimlane',
+  // 数据流图专用图元（v0.9.2）。不登记的话，生成后一保存再打开，
+  // 外部实体/处理/数据存储会被 sanitizeNodes 打回 entity，形状全变。
+  'external',
+  'dfdProcess',
+  'dataStore'
 ])
 
 const ROUTINGS = new Set<string>(['orthogonal', 'straight', 'curved'])

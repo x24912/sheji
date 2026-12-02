@@ -69,6 +69,12 @@ function baseNodeStyle(node: Node): string {
       return base + 'swimlane;horizontal=0;startSize=44;'
     case 'swimlaneV':
       return base + 'swimlane;horizontal=1;startSize=38;'
+    // 数据流图：draw.io 没有"编号表头"的一等图元，用直角矩形 + 标题文字近似；
+    // 编号由 diagramToDrawio 拼进 value（打开后仍然读得出 1 / D1）。
+    case 'external':
+    case 'dfdProcess':
+    case 'dataStore':
+      return base + 'rounded=0;'
     case 'text':
       return 'text;html=1;align=left;verticalAlign=middle;'
     default:
@@ -120,7 +126,9 @@ export function diagramToDrawio(diagram: Diagram): string {
   for (const n of diagram.nodes) {
     const id = String(cellId++)
     nodeCell.set(n.id, cellId - 1)
-    const label = esc(n.label.replace(/\n/g, '<br>'))
+    // DFD 的编号（处理 1 / 数据存储 D1）draw.io 没有独立字段，拼进标题里带着走
+    const code = typeof n.data?.code === 'string' ? n.data.code : ''
+    const label = esc((code ? `${code} ` : '') + n.label.replace(/\n/g, '<br>'))
     cells.push(
       `<mxCell id="${id}" value="${label}" style="${nodeStyle(n, skin)}" vertex="1" parent="1"><mxGeometry x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" as="geometry"/></mxCell>`
     )

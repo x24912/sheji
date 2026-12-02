@@ -18,6 +18,8 @@ import { generateErd } from './generators/erdGenerator'
 import { generateStructure } from './generators/structureGenerator'
 import { generateUsecase } from './generators/usecaseGenerator'
 import { generateFlowchart } from './generators/flowchartGenerator'
+import { generateDfd0, generateDfdTop } from './generators/dfdGenerator'
+import { parseDfd } from './parsers/dfdParser'
 import { instantiateTemplate } from './generators/flowTemplates'
 import { diagramToSvg } from './export/svgExport'
 import { diagramToDrawio } from './export/drawioExport'
@@ -30,7 +32,9 @@ const KINDS: Array<{ key: DiagramKind; label: string }> = [
   { key: 'erd', label: 'ERD图' },
   { key: 'structure', label: '功能结构图' },
   { key: 'usecase', label: '用例图' },
-  { key: 'flowchart', label: '流程图' }
+  { key: 'flowchart', label: '流程图' },
+  { key: 'dfdTop', label: '顶层DFD' },
+  { key: 'dfd0', label: '0层DFD' }
 ]
 
 export default function App(): JSX.Element {
@@ -167,6 +171,24 @@ export default function App(): JSX.Element {
             return
           }
           commitGenerated(generateFlowchart({ text: inputs.flowchart, settings }))
+        } else if (kind === 'dfdTop' || kind === 'dfd0') {
+          const text = kind === 'dfdTop' ? inputs.dfdTop : inputs.dfd0
+          if (!text.trim()) {
+            setStatus({ ok: false, text: '请输入数据流图文本' })
+            return
+          }
+          const spec = parseDfd(text)
+          const res =
+            kind === 'dfdTop'
+              ? generateDfdTop({ spec, settings })
+              : generateDfd0({ spec, settings })
+          if (res.diagram.nodes.length === 0) {
+            setStatus({ ok: false, text: spec.errors[0] ?? '没有解析到可生成的外部实体 / 处理 / 数据存储' })
+            return
+          }
+          // 解析提示与"端点找不到"的警告合并成一句，不弹窗打断操作
+          const hint = spec.errors[0] ?? res.warnings[0]
+          commitGenerated(res.diagram, hint)
         }
         setFitSignal((v) => v + 1)
       } catch (e) {
@@ -328,12 +350,13 @@ export default function App(): JSX.Element {
   /** 稳定的“生成当前图”回调：拖拽节点时不再因内联箭头函数导致左侧面板重渲染 */
   const handleGenerate = useCallback(() => doGenerate(activeKind, mergeMode), [doGenerate, activeKind, mergeMode])
   const isErKind = activeKind === 'erTotal' || activeKind === 'erSingle' || activeKind === 'erd'
+  const isDfdKind = activeKind === 'dfdTop' || activeKind === 'dfd0'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* ===== 顶部工具栏 ===== */}
       <div style={toolbarStyle}>
-        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.9.1</strong>
+        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.9.2</strong>
         <div style={{ display: 'flex', gap: 4 }}>
           {KINDS.map((k) => (
             <button
@@ -370,7 +393,18 @@ export default function App(): JSX.Element {
           />
           保留手工修改
         </label>
-        <button onClick={() => setShowAi(true)} style={ghostBtn} title={isErKind ? '用 AI 从自然语言补全表间关系' : '用 AI 从一段描述生成缩进文本'}>
+        <button
+          onClick={() => setShowAi(true)}
+          disabled={isDfdKind}
+          style={isDfdKind ? ghostBtnDim : ghostBtn}
+          title={
+            isDfdKind
+              ? '数据流图目前请直接填写结构化文本（系统 / 外部实体 / 处理 / 数据存储 / 数据流）'
+              : isErKind
+                ? '用 AI 从自然语言补全表间关系'
+                : '用 AI 从一段描述生成缩进文本'
+          }
+        >
           ✨ AI {isErKind ? '关系补全' : '生成'}
         </button>
         <button onClick={undo} disabled={!canUndo} style={canUndo ? ghostBtn : ghostBtnDim} title="Ctrl+Z">

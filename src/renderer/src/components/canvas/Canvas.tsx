@@ -73,6 +73,10 @@ function newNodeFor(kind: DiagramKind, x: number, y: number, s: DiagramSettings)
       return { ...base, type: 'process', w: 120, h: 60 }
     case 'structure':
       return { ...base, type: 'entity', w: 140, h: 40 }
+    case 'dfdTop':
+      return { ...base, type: 'external', w: 116, h: 48 }
+    case 'dfd0':
+      return { ...base, type: 'dfdProcess', w: 132, h: 58, data: { code: '' } }
     default:
       return { ...base, type: 'entity', w: s.entityW, h: s.entityH }
   }
@@ -502,6 +506,15 @@ export default function Canvas({
       const before = gestureRef.current.phase
       const { state, effects } = reduceGesture(gestureRef.current, event)
       gestureRef.current = state
+      /**
+       * 诊断钩子必须在**状态机迁移的当场**更新。
+       *
+       * 它原来只在渲染时写一次，而 pointerdown 进入 pendingMarquee 这种"没有副作用"
+       * 的迁移不会触发 React 重渲染 —— 于是外部脚本在按下后读到的是上一帧的 idle，
+       * 直到下一次 pointermove（setCursor 触发渲染）才变成 marquee。真实交互没问题，
+       * 但自动化门禁会把它误判成"按下没有进入 pendingMarquee"。
+       */
+      ;(window as unknown as Record<string, unknown>).__dsPhase = state.phase
       // 常驻手势日志（诊断用）。排查"某一步之后突然点不动/框选无反应"时，
       // 必须能看到"每一次事件把状态从哪儿带到哪儿"，光看最终状态无法定位断点。
       const log = (globalThis as { __dsGestureLog?: string[] }).__dsGestureLog

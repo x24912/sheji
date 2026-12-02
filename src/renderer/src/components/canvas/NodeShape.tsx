@@ -3,9 +3,11 @@ import { FONT_FAMILIES, type DiagramSettings, type Node } from '../../types/diag
 import { resolveStyle, type StyleSkin } from '../../theme/presets'
 import { SHADOW_FILTER_ID } from '../../theme/theme'
 import {
+  DFD_HEADER_H,
   TABLE_HEADER_H,
   connectorCircle,
   cylinderPath,
+  dataStoreParts,
   diamondPoints,
   documentPath,
   hexagonPoints,
@@ -367,6 +369,76 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
                 </g>
               )
             })}
+          </g>
+        )
+      }
+      case 'dfdProcess': {
+        /**
+         * 数据流图：处理框。
+         * 编号写在顶部表头（教材标准画法），处理名写在表头下方的正文区
+         * —— 名称的排布交给 labelLayout 的 dfdProcess 分支，画布与导出同一套。
+         */
+        const code = node.data?.code
+        const fieldFont = FONT_FAMILIES[settings.fontFamily]
+        return (
+          <g>
+            <rect x={x} y={y} width={w} height={h} rx={radius} {...common} />
+            {code ? (
+              <>
+                <line
+                  x1={x}
+                  y1={y + DFD_HEADER_H}
+                  x2={x + w}
+                  y2={y + DFD_HEADER_H}
+                  stroke={theme.stroke}
+                  strokeWidth={1}
+                />
+                <text
+                  x={x + 8}
+                  y={y + DFD_HEADER_H / 2 + 4}
+                  fontSize={Math.max(9, settings.fontSize - 1)}
+                  fontWeight={700}
+                  fill={skin.text}
+                  fontFamily={fieldFont}
+                  style={{ pointerEvents: 'none' }}
+                >
+                  {code}
+                </text>
+              </>
+            ) : null}
+          </g>
+        )
+      }
+      case 'dataStore': {
+        // 数据流图：数据存储。左侧编号格 + 右侧名称区（名称由 TextInShape 渲染）
+        const code = node.data?.code
+        const parts = dataStoreParts(node)
+        const fieldFont = FONT_FAMILIES[settings.fontFamily]
+        return (
+          <g>
+            <rect x={x} y={y} width={w} height={h} rx={radius} {...common} />
+            <line
+              x1={parts.code.x + parts.code.w}
+              y1={y}
+              x2={parts.code.x + parts.code.w}
+              y2={y + h}
+              stroke={theme.stroke}
+              strokeWidth={1}
+            />
+            {code ? (
+              <text
+                x={parts.code.x + parts.code.w / 2}
+                y={y + h / 2 + settings.fontSize * 0.35}
+                textAnchor="middle"
+                fontSize={Math.max(9, settings.fontSize - 1)}
+                fontWeight={700}
+                fill={skin.text}
+                fontFamily={fieldFont}
+                style={{ pointerEvents: 'none' }}
+              >
+                {code}
+              </text>
+            ) : null}
           </g>
         )
       }

@@ -57,7 +57,12 @@ export const NODE_THEMES: Record<string, NodeTheme> = {
   // P2：水平/垂直泳道。内容区极浅底，标题条用 SWIMLANE_HEADER_FILL ——
   // 两者必须分得开，否则白底上白条等于没有标题区（导出与画布共用这两个值）
   swimlaneH: T('#f8fafc', '#94a3b8'),
-  swimlaneV: T('#f8fafc', '#94a3b8')
+  swimlaneV: T('#f8fafc', '#94a3b8'),
+  // 数据流图（DFD）：外部实体/处理/数据存储三套语义色，
+  // 与流程图区分开，避免同一张 DFD 看起来像业务流程图。
+  external: T('#eef2ff', '#4c6ef5'),
+  dfdProcess: T('#e8f1ff', '#2f6feb'),
+  dataStore: T('#f8fafc', '#475569')
 }
 
 const FALLBACK = T('#ffffff', '#64748b')

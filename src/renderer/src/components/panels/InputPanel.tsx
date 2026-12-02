@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import type { DiagramKind } from '../../types/diagram'
 import type { Table } from '../../parsers/sqlParser'
+import { SAMPLE_DFD0, SAMPLE_DFD_TOP } from '../../parsers/dfdSamples'
 
 export const SAMPLE_SQL = `-- 用户表
 CREATE TABLE \`users\` (
@@ -122,6 +123,10 @@ export interface Inputs {
   structure: string
   usecase: string
   flowchart: string
+  /** 顶层数据流图文本（与 0 层图分开存：两张图的内容结构不同，切换标签不该互相覆盖） */
+  dfdTop: string
+  /** 0 层数据流图文本 */
+  dfd0: string
   usecaseRoleMode: 'single' | 'multi'
   systemTitle: string
 }
@@ -132,6 +137,8 @@ export const EMPTY_INPUTS: Inputs = {
   structure: '',
   usecase: '',
   flowchart: '',
+  dfdTop: '',
+  dfd0: '',
   usecaseRoleMode: 'multi',
   systemTitle: '在线商城系统'
 }
@@ -195,6 +202,10 @@ function InputPanelImpl(props: InputPanelProps): JSX.Element {
         return '角色用例文本（<i> include / <e> extend）→ 用例图'
       case 'flowchart':
         return '流程文本（判断节点下用 是-x / 否-x 写分支）→ 业务流程图'
+      case 'dfdTop':
+        return '系统 + 外部实体 + 数据流 → 顶层数据流图'
+      case 'dfd0':
+        return '外部实体 / 处理 / 数据存储 / 数据流 → 0 层数据流图'
     }
   })()
 
@@ -331,8 +342,59 @@ function InputPanelImpl(props: InputPanelProps): JSX.Element {
         </>
       )}
 
+      {(kind === 'dfdTop' || kind === 'dfd0') && (
+        <>
+          <textarea
+            value={kind === 'dfdTop' ? inputs.dfdTop : inputs.dfd0}
+            onChange={(e) => setInputs(kind === 'dfdTop' ? { dfdTop: e.target.value } : { dfd0: e.target.value })}
+            placeholder={
+              kind === 'dfdTop'
+                ? '系统：你的系统名称\n外部实体：管理员，用户\n数据流：\n  管理员 -> 系统：广告管理\n  系统 -> 管理员：分析报表'
+                : '外部实体：管理员，用户\n处理：1 广告投放；2 查看广告\n数据存储：D1 点击信息\n数据流：\n  管理员 -> 1 广告投放：广告管理\n  1 广告投放 -> D1 点击信息：广告信息'
+            }
+            style={{ ...textareaStyle, minHeight: 280 }}
+          />
+          <div style={{ fontSize: 12, color: '#888', lineHeight: 1.6 }}>
+            处理编号写 <b>1 广告投放</b>，数据存储写 <b>D1 点击信息</b>；
+            数据流格式 <b>A -&gt; B：标签</b>，编号、名字或「编号 名字」都能识别。
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              style={btnGhost}
+              onClick={() =>
+                setInputs(kind === 'dfdTop' ? { dfdTop: SAMPLE_DFD_TOP } : { dfd0: SAMPLE_DFD0 })
+              }
+            >
+              加载示例
+            </button>
+            <button
+              style={btnGhost}
+              onClick={() => setInputs(kind === 'dfdTop' ? { dfdTop: '' } : { dfd0: '' })}
+            >
+              清空重画
+            </button>
+          </div>
+        </>
+      )}
+
       <button style={btnPrimary} onClick={onGenerate}>
-        {`生成${kind === 'erTotal' ? 'E-R 总图' : kind === 'erSingle' ? '分 E-R 图' : kind === 'erd' ? 'ERD 图' : kind === 'structure' ? '功能结构图' : kind === 'usecase' ? '用例图' : '业务流程图'}`}
+        {`生成${
+          kind === 'erTotal'
+            ? 'E-R 总图'
+            : kind === 'erSingle'
+              ? '分 E-R 图'
+              : kind === 'erd'
+                ? 'ERD 图'
+                : kind === 'structure'
+                  ? '功能结构图'
+                  : kind === 'usecase'
+                    ? '用例图'
+                    : kind === 'flowchart'
+                      ? '业务流程图'
+                      : kind === 'dfdTop'
+                        ? '顶层数据流图'
+                        : '0 层数据流图'
+        }`}
       </button>
     </div>
   )

@@ -240,7 +240,7 @@ app.whenReady().then(async () => {
     const tabs = await win.webContents.executeJavaScript(
       `(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms))
-        const names = ['ER总图','ER图','ERD图','功能结构图','用例图','流程图']
+        const names = ['ER总图','ER图','ERD图','功能结构图','用例图','顶层DFD','0层DFD','流程图']
         const out = []
         for (const n of names) {
           const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === n)
@@ -361,6 +361,10 @@ app.whenReady().then(async () => {
         const canvasHittable = maskGone()
         click(/^ER总图$/)
         await sleep(300)
+        // 切图不会重置视口：前面的用例可能把视图停在别的图的内容范围上，
+        // 这里点一次「适应窗口」，保证 E-R 图的节点真的在屏幕内（后面的框选要按屏幕坐标找节点）
+        click(/^适应窗口$/)
+        await sleep(300)
         const svg = document.querySelector('svg')
         // 双击空白新建节点（旧手感），随后用 Ctrl+A / Delete 清干净
         const dbl = (x, y) => {
@@ -385,7 +389,76 @@ app.whenReady().then(async () => {
 
     /* ---- 基础链路断言（原来这些只有 log，没有判断） ---- */
     check('SQL→E-R：生成出节点与连线', flow.nodes > 0 && flow.edges > 0, flow)
-    check('六个页签都能切换并渲染', tabs.length === 6 && tabs.every((t) => !/缺按钮/.test(t)), tabs)
+    check('八个页签都能切换并渲染', tabs.length === 8 && tabs.every((t) => !/缺按钮/.test(t)), tabs)
+
+    /* ---- 数据流图：结构化文本 → 顶层图 / 0 层图（UI 接线，纯逻辑测试照不到） ---- */
+    const dfd = await win.webContents.executeJavaScript(
+      `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const clickText = (t) => {
+          const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === t)
+          if (b) b.click()
+          return !!b
+        }
+        const setText = (v) => {
+          const ta = document.querySelector('textarea')
+          if (!ta) return false
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+          setter.call(ta, v)
+          ta.dispatchEvent(new Event('input', { bubbles: true }))
+          return true
+        }
+        const top = '系统：基于 Spark 的广告点击实时分析系统\\n外部实体：管理员，用户\\n数据流：\\n  管理员 -> 系统：广告管理\\n  系统 -> 管理员：广告分析报表\\n  用户 -> 系统：注册登录、广告点击\\n  系统 -> 用户：广告信息、收藏信息'
+        const lv0 = '系统：基于 Spark 的广告点击实时分析系统\\n外部实体：管理员，用户\\n处理：1 广告投放；2 查看广告；3 点击分析\\n数据存储：D1 点击信息；D2 用户信息\\n数据流：\\n  管理员 -> 1 广告投放：广告管理\\n  1 广告投放 -> D1 点击信息：广告信息\\n  用户 -> 2 查看广告：注册登录\\n  2 查看广告 -> D1 点击信息：广告点击\\n  D1 点击信息 -> 3 点击分析：点击数据\\n  3 点击分析 -> 管理员：分析报表\\n  3 点击分析 -> 2 查看广告：推荐广告\\n  用户 -> D2 用户信息：用户信息'
+        const out = {}
+        clickText('顶层DFD')
+        await sleep(350)
+        out.hasTab = !!document.querySelector('textarea')
+        out.setTop = setText(top)
+        await sleep(120)
+        out.genTop = clickText('生成顶层数据流图')
+        await sleep(500)
+        out.topNodes = document.querySelectorAll('svg [data-node-id]').length
+        out.topEdges = document.querySelectorAll('svg [data-edge-id]').length
+        const svgTop = document.querySelector('svg')
+        out.topHasAdmin = !!svgTop && svgTop.textContent.includes('管理员')
+
+        clickText('0层DFD')
+        await sleep(350)
+        out.setLv0 = setText(lv0)
+        await sleep(120)
+        out.genLv0 = clickText('生成0 层数据流图')
+        await sleep(500)
+        out.lv0Nodes = document.querySelectorAll('svg [data-node-id]').length
+        out.lv0Edges = document.querySelectorAll('svg [data-edge-id]').length
+        const texts = Array.from(document.querySelectorAll('svg text')).map((t) => t.textContent.trim())
+        out.lv0HasD1 = texts.includes('D1')
+        out.lv0HasCode1 = texts.includes('1')
+
+        // 回到 E-R 总图：这一步之前 setup 用例就在 ER 图上建了节点，
+        // 后续框选要接着在同一个图上跑；顺便点「适应窗口」把 DFD 用过的工作视口复位
+        clickText('ER总图')
+        await sleep(300)
+        clickText('适应窗口')
+        await sleep(300)
+        return out
+      })()`
+    )
+    log('数据流图: ' + JSON.stringify(dfd))
+    check(
+      '数据流图：顶层图 3 节点 / 4 数据流，0 层图 7 节点 / 8 数据流且画出 D1 编号',
+      dfd.hasTab === true &&
+        dfd.genTop === true &&
+        dfd.topNodes === 3 &&
+        dfd.topEdges === 4 &&
+        dfd.topHasAdmin === true &&
+        dfd.genLv0 === true &&
+        dfd.lv0Nodes === 7 &&
+        dfd.lv0Edges === 8 &&
+        dfd.lv0HasD1 === true &&
+        dfd.lv0HasCode1 === true,
+      dfd
+    )
     check(
       '工具栏齐全（适应窗口/缩放/撤销/重做/设置弹窗）',
       ops.fit && ops.zoomIn && ops.zoomOut && ops.undo && ops.redo && ops.settings && ops.modalOpen > 0,

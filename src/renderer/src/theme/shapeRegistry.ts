@@ -32,6 +32,8 @@ export type ShapeKind =
   | 'subprocess' // 子流程（矩形 + 左右竖线）
   | 'connector' // 连接点（居中小圆）
   | 'swimlane' // 泳道（矩形 + 标题条；P2 水平/垂直两种朝向）
+  | 'dfdProcess' // 数据流图：处理（矩形 + 顶部编号表头）
+  | 'dataStore' // 数据流图：数据存储（矩形 + 左侧编号格）
 
 export interface NodeShapeSpec {
   kind: ShapeKind
@@ -81,7 +83,12 @@ export const SHAPE_SPECS: Record<string, NodeShapeSpec> = {
   // P2：水平/垂直泳道。用同一种画法（矩形 + 标题条），朝向由类型决定，
   // 这样画布、SVG、drawio 三处只认 swimlaneParts 一份几何。
   swimlaneH: { kind: 'swimlane', radius: 6, shadow: false, haloEllipse: false },
-  swimlaneV: { kind: 'swimlane', radius: 6, shadow: false, haloEllipse: false }
+  swimlaneV: { kind: 'swimlane', radius: 6, shadow: false, haloEllipse: false },
+  // 数据流图（DFD）。圆角刻意很小：教材里的处理/数据存储基本是方框，
+  // 大圆角会让它看起来像业务流程图，和"标准数据流图"对不上。
+  external: { kind: 'rect', radius: 2, shadow: true, haloEllipse: false },
+  dfdProcess: { kind: 'dfdProcess', radius: 2, shadow: true, haloEllipse: false },
+  dataStore: { kind: 'dataStore', radius: 0, shadow: false, haloEllipse: false }
 }
 
 const FALLBACK: NodeShapeSpec = { kind: 'rect', radius: 6, shadow: true, haloEllipse: false }
@@ -301,6 +308,24 @@ export function tableHeight(fieldCount: number, rowH: number): number {
 }
 
 /**
+ * 数据流图（DFD）图元的固定几何。
+ *
+ * 画布与 SVG/drawio 三处共用这几个数：表头高度、数据存储左侧编号格宽度。
+ * 以前这类"差 2px"的常量最容易各写各的，导出后表头就比屏幕上粗一圈。
+ */
+export const DFD_HEADER_H = 22
+/** 数据存储左侧编号格（D1 / D2）的宽度 */
+export const DATA_STORE_CODE_W = 40
+
+/** 数据存储的分区：左侧编号格 + 右侧名称区 */
+export function dataStoreParts(b: Box): { code: Box; body: Box } {
+  return {
+    code: { x: b.x, y: b.y, w: DATA_STORE_CODE_W, h: b.h },
+    body: { x: b.x + DATA_STORE_CODE_W, y: b.y, w: Math.max(1, b.w - DATA_STORE_CODE_W), h: b.h }
+  }
+}
+
+/**
  * 文字在形状内的排布。
  * 返回居中坐标与可用宽度；各渲染器据此换行/定位，保证四处一致。
  */
@@ -439,6 +464,28 @@ export function labelLayout(type: NodeType, b: Box, fontSize: number): LabelLayo
         startX: b.x,
         startY: b.y + 14
       }
+    case 'dfdProcess':
+      // 处理名写在编号表头下方的正文区（表头只放编号）
+      return {
+        cx,
+        cy: b.y + DFD_HEADER_H + (b.h - DFD_HEADER_H) / 2,
+        maxWidth: Math.max(1, b.w - 16),
+        anchor: 'middle',
+        startX: cx,
+        startY: b.y + DFD_HEADER_H + (b.h - DFD_HEADER_H) / 2
+      }
+    case 'dataStore': {
+      // 数据存储：左侧 D1 格留给编号，名称写在右侧
+      const body = dataStoreParts(b).body
+      return {
+        cx: body.x + body.w / 2,
+        cy,
+        maxWidth: Math.max(1, body.w - 16),
+        anchor: 'middle',
+        startX: body.x + body.w / 2,
+        startY: cy
+      }
+    }
     default:
       return {
         cx,

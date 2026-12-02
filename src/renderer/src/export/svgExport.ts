@@ -6,9 +6,11 @@ import {
 } from '../theme/theme'
 import { resolveStyle, type StyleSkin } from '../theme/presets'
 import {
+  DFD_HEADER_H,
   TABLE_HEADER_H,
   connectorCircle,
   cylinderPath,
+  dataStoreParts,
   diamondPoints,
   documentPath,
   hexagonPoints,
@@ -164,6 +166,29 @@ function shapeOf(node: Node, s: DiagramSettings): string {
         `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>` +
           `<rect x="${header.x}" y="${header.y}" width="${header.w}" height="${header.h}" rx="${rx}" fill="${skin.swimlaneHeader}"${ND}/>` +
           divider
+      )
+    }
+    case 'dfdProcess': {
+      // 数据流图处理框：外框 + 顶部编号表头；名称由 nodeText 按 labelLayout 画在正文区
+      const code = node.data?.code
+      return g(
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>` +
+          (code
+            ? `<line x1="${x}" y1="${y + DFD_HEADER_H}" x2="${x + w}" y2="${y + DFD_HEADER_H}" stroke="${stroke}" stroke-width="1"${ND}/>` +
+              `<text x="${x + 8}" y="${y + DFD_HEADER_H / 2 + 4}" font-family="${fontFamily(s)}" font-size="${Math.max(9, s.fontSize - 1)}" font-weight="700" fill="${skin.text}"${ND}>${esc(code)}</text>`
+            : '')
+      )
+    }
+    case 'dataStore': {
+      // 数据流图数据存储：左侧 D1 编号格 + 右侧名称区
+      const code = node.data?.code
+      const parts = dataStoreParts(node)
+      return g(
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>` +
+          `<line x1="${parts.code.x + parts.code.w}" y1="${y}" x2="${parts.code.x + parts.code.w}" y2="${y + h}" stroke="${stroke}" stroke-width="1"${ND}/>` +
+          (code
+            ? `<text x="${parts.code.x + parts.code.w / 2}" y="${y + h / 2 + s.fontSize * 0.35}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${Math.max(9, s.fontSize - 1)}" font-weight="700" fill="${skin.text}"${ND}>${esc(code)}</text>`
+            : '')
       )
     }
     case 'none':
