@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import type { NodeType } from '../../types/diagram'
-import { nodeTheme } from '../../theme/theme'
+import { useDiagramStore } from '../../store/useDiagramStore'
+import { resolveStyle } from '../../theme/presets'
 import { groupsForKind, type ShapeDef } from './shapeDefs'
 import { FLOW_TEMPLATES, type FlowTemplate } from '../../generators/flowTemplates'
 
@@ -27,13 +28,15 @@ interface Props {
   onInsertTemplate?: (tpl: FlowTemplate) => void
 }
 
-/** 用 styleRegistry 的主题色在库里做个小预览，让库内和画布上"看着是同一个东西" */
+/** 用当前外观风格在库里做个小预览，让库内和画布上"看着是同一个东西" */
 function Preview({ def }: { def: ShapeDef }): JSX.Element {
-  const t = nodeTheme(def.type)
+  const style = useDiagramStore((s) => s.diagrams[s.activeKind].settings.style)
+  const skin = resolveStyle(style)
+  const t = skin.nodeTheme(def.type)
   const w = 54
   const h = 30
   const fill = t.fill === 'none' ? 'transparent' : t.fill
-  const common = { fill, stroke: t.stroke, strokeWidth: 1.3 }
+  const common = { fill, stroke: t.stroke, strokeWidth: skin.strokeWidth }
   const shape = (() => {
     switch (def.type) {
       case 'attribute':
@@ -87,7 +90,7 @@ function Preview({ def }: { def: ShapeDef }): JSX.Element {
       case 'text':
       case 'annotation':
         return (
-          <text x={w / 2} y={h / 2 + 4} textAnchor="middle" fontSize={11} fill="#1f2937">
+          <text x={w / 2} y={h / 2 + 4} textAnchor="middle" fontSize={11} fill={skin.text}>
             Aa
           </text>
         )

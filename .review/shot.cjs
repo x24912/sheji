@@ -23,6 +23,9 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({
       width: Math.round(w * scale),
       height: Math.round(h * scale),
+      // 宽高按"网页内容区"算：否则窗口标题栏/边框会吃掉几十像素，
+      // 截出来的 PNG 右侧和底部会带滚动条、图也被裁掉一截
+      useContentSize: true,
       show: false,
       backgroundColor: '#ffffff',
       webPreferences: { offscreen: false, backgroundThrottling: false }

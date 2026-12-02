@@ -1152,6 +1152,50 @@ app.whenReady().then(async () => {
     )
     check('P2 泳道：水平泳道能放置，标题条按共享底色绘制', p2.hasSwimlaneH === true && p2.swimlaneHeaderRects >= 1, p2)
 
+    // ---- 7) 外观风格：论文线稿（黑白）能切换、能一键应用到全部图 ----
+    const styleRes = await win.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+      const out = {}
+      const paperBtn = document.querySelector('[data-style="paper"]')
+      out.hasBtn = !!paperBtn
+      // 画布容器的底色是行内 style，切换风格后应立即变纯白
+      const canvas = document.querySelector('[data-draggable="false"]')
+      out.bgBefore = canvas ? getComputedStyle(canvas).backgroundColor : null
+      if (paperBtn) {
+        paperBtn.click()
+        await sleep(450)
+      }
+      out.bgAfter = canvas ? getComputedStyle(canvas).backgroundColor : null
+      // 选中态是蓝色（#1a73e8），所以只统计"黑描边"的矩形数量
+      const strokes = Array.from(document.querySelectorAll('svg [data-node-id] rect')).map((r) => r.getAttribute('stroke'))
+      out.blackRects = strokes.filter((s) => s === '#000000').length
+      out.colorRects = strokes.filter((s) => s && s !== '#000000' && s !== '#1a73e8').length
+      const allBtn = document.querySelector('[data-style-apply-all="true"]')
+      out.hasApplyAll = !!allBtn
+      if (allBtn) {
+        allBtn.click()
+        await sleep(350)
+      }
+      // 切回现代风：这个脚本可能被反复跑，别把上一个用例的状态留给下一次
+      const modernBtn = document.querySelector('[data-style="modern"]')
+      if (modernBtn) {
+        modernBtn.click()
+        await sleep(250)
+      }
+      out.backModern = canvas ? getComputedStyle(canvas).backgroundColor : null
+      return out
+    })()`)
+    log('风格切换: ' + JSON.stringify(styleRes))
+    check(
+      '风格切换：论文线稿把画布变白、节点变纯黑线，且有「应用到全部图」',
+      styleRes.hasBtn === true &&
+        styleRes.bgAfter === 'rgb(255, 255, 255)' &&
+        styleRes.blackRects >= 3 &&
+        styleRes.colorRects === 0 &&
+        styleRes.hasApplyAll === true,
+      styleRes
+    )
+
     const trusted = await win.webContents.executeJavaScript('window.__dsTrustedPointer')
     log('真实指针事件: ' + JSON.stringify(trusted))
     check('环境隔离：没有被真实鼠标事件污染（isTrusted 计数为 0）', trusted.move === 0 && trusted.down === 0 && trusted.up === 0, trusted)

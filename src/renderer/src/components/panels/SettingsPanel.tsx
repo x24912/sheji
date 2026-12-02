@@ -1,7 +1,8 @@
 import { memo } from 'react'
 import { useDiagramStore } from '../../store/useDiagramStore'
-import type { Density, DiagramSettings, FontFamilyKey } from '../../types/diagram'
+import type { Density, DiagramSettings, FontFamilyKey, StyleId } from '../../types/diagram'
 import { FONT_FAMILIES } from '../../types/diagram'
+import { STYLE_IDS, resolveStyle } from '../../theme/presets'
 
 const FONT_OPTIONS: Array<{ key: FontFamilyKey; label: string }> = [
   { key: 'default', label: '默认字体' },
@@ -103,8 +104,32 @@ export interface SettingsPanelProps {
 function SettingsPanelImpl({ onApply }: SettingsPanelProps): JSX.Element {
   const diagram = useDiagramStore((s) => s.diagrams[s.activeKind])
   const update = useDiagramStore((s) => s.updateSettings)
+  const applyStyle = useDiagramStore((s) => s.applyStyle)
   const s: DiagramSettings = diagram.settings
   const kind = diagram.kind
+
+  const styleBtn = (id: StyleId): JSX.Element => {
+    const active = s.style === id
+    return (
+      <button
+        type="button"
+        data-style={id}
+        onClick={() => applyStyle(id)}
+        title={id === 'paper' ? '论文线稿：纯黑 1px 线、白底、无投影、宋体，适合黑白打印' : '现代彩色：低饱和填充 + 柔和投影'}
+        style={{
+          flex: 1,
+          padding: '5px 0',
+          fontSize: 12,
+          border: active ? '1.5px solid #1a73e8' : '1px solid #d5d9de',
+          borderRadius: 5,
+          background: active ? '#eef4ff' : '#fff',
+          color: active ? '#1a73e8' : '#333'
+        }}
+      >
+        {resolveStyle(id).name}
+      </button>
+    )
+  }
 
   const densityBtn = (d: Density, label: string): JSX.Element => (
     <button
@@ -147,6 +172,31 @@ function SettingsPanelImpl({ onApply }: SettingsPanelProps): JSX.Element {
           </div>
         </div>
       )}
+      <Section title="外观风格">
+        <div style={{ display: 'flex', gap: 6 }} data-style-group="true">
+          {STYLE_IDS.map((id) => styleBtn(id))}
+        </div>
+        <button
+          type="button"
+          data-style-apply-all="true"
+          onClick={() => applyStyle(s.style, true)}
+          style={{
+            width: '100%',
+            padding: '5px 0',
+            fontSize: 12,
+            border: '1px solid #d5d9de',
+            borderRadius: 5,
+            background: '#fff',
+            color: '#333'
+          }}
+        >
+          应用到全部图
+        </button>
+        <div style={{ fontSize: 11, color: '#8a9099', lineHeight: 1.5 }}>
+          切换立即生效（不改位置、不需重新生成）；论文线稿会自动套用宋体 12，导出与画布同色。
+        </div>
+      </Section>
+
       <Section title="文字样式">
         <Row label="字体">
           <select

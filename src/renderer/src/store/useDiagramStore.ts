@@ -1,6 +1,7 @@
 import { create } from 'zustand'
-import type { Diagram, DiagramKind, DiagramSettings, Edge, EdgeDirection, EdgeRouting, Node, NodeStyle } from '../types/diagram'
+import type { Diagram, DiagramKind, DiagramSettings, Edge, EdgeDirection, EdgeRouting, Node, NodeStyle, StyleId } from '../types/diagram'
 import { DEFAULT_SETTINGS, createDiagram } from '../types/diagram'
+import { resolveStyle } from '../theme/presets'
 import { AUTOSAVE_INTERVAL, writeAutoSave } from './autoSave'
 import { alignNodes, distributeNodes, expandByGroup, type AlignKind, type DistributeKind } from '../utils/align'
 
@@ -41,6 +42,12 @@ interface DiagramStore {
   replaceDiagram: (diagram: Diagram) => void
   /** 更新当前图参数（实时生效，不入历史） */
   updateSettings: (patch: Partial<DiagramSettings>) => void
+  /**
+   * 切换外观风格，并把该风格的推荐字体一并套用（论文线稿 = 宋体 12）。
+   * `all=true` 时应用到全部六张图 —— 论文插图需要全篇风格统一。
+   * 风格只影响渲染，不写历史（Ctrl+Z 不该撤销"换皮肤"）。
+   */
+  applyStyle: (style: StyleId, all?: boolean) => void
   addNode: (node: Node) => void
   /** 批量新增（粘贴/复制拖动用），只写一条历史 */
   addNodes: (nodes: Node[], edges?: Edge[], selectThem?: boolean) => void
@@ -167,6 +174,9 @@ function sanitizeSettings(raw: unknown): DiagramSettings {
       }
     }
   }
+  // 风格只认两个已知 id：手工改坏的项目文件回落现代风，
+  // 否则设置面板会出现"两个按钮都没选中"的状态
+  if (merged['style'] !== 'modern' && merged['style'] !== 'paper') merged['style'] = DEFAULT_SETTINGS.style
   return merged as unknown as DiagramSettings
 }
 
@@ -326,6 +336,33 @@ export const useDiagramStore = create<DiagramStore>()((set, get) => ({
         [d.kind]: { ...d, settings: { ...d.settings, ...patch } }
       }
     })
+  },
+
+  applyStyle: (style, all = false) => {
+    const skin = resolveStyle(style)
+    const patch: Partial<DiagramSettings> = {
+      style,
+      fontFamily: skin.font.family,
+      fontSize: skin.font.size
+    }
+    const s = get()
+    if (!all) {
+      const d = s.getActiveDiagram()
+      set({
+        diagrams: {
+          ...s.diagrams,
+          [d.kind]: { ...d, settings: { ...d.settings, ...patch } }
+        }
+      })
+      return
+    }
+    // 应用到全部图：只写 settings，不动节点坐标与内容，所以不需要重新生成
+    const diagrams = { ...s.diagrams }
+    for (const kind of Object.keys(diagrams) as DiagramKind[]) {
+      const d = diagrams[kind]
+      if (d) diagrams[kind] = { ...d, settings: { ...d.settings, ...patch } }
+    }
+    set({ diagrams })
   },
 
   addNode: (node) => {

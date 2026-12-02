@@ -1,6 +1,6 @@
 import { memo } from 'react'
-import type { DiagramSettings, Edge } from '../../types/diagram'
-import { EDGE_COLOR, SELECT_COLOR } from '../../theme/theme'
+import { FONT_FAMILIES, type DiagramSettings, type Edge } from '../../types/diagram'
+import { resolveStyle } from '../../theme/presets'
 import { edgeArrowOf, edgeDashedOf, pathCurve, pathD, pathStraight, type Pt } from '../../utils/geom'
 
 export interface LabelBox {
@@ -44,8 +44,9 @@ function EdgeShapeImpl(props: EdgeShapeProps): JSX.Element {
    */
   const isDashed = edgeDashedOf(edge)
   const arrow = edgeArrowOf(edge)
-  const color = selected ? SELECT_COLOR : EDGE_COLOR
-  const strokeW = selected ? 2.2 : 1.4
+  const skin = resolveStyle(settings.style)
+  const color = selected ? skin.selection : skin.edge
+  const strokeW = selected ? 2.2 : skin.edgeWidth
   const headId = selected ? 'arrowheadSel' : 'arrowhead'
   const tailId = selected ? 'arrowtailSel' : 'arrowtail'
 
@@ -71,20 +72,20 @@ function EdgeShapeImpl(props: EdgeShapeProps): JSX.Element {
             y={-labelBox.h / 2}
             width={labelBox.w}
             height={labelBox.h}
-            rx={labelBox.h / 2}
-            fill="#ffffff"
+            rx={skin.label.radius === 'half' ? labelBox.h / 2 : skin.label.radius}
+            fill={skin.label.bg}
             fillOpacity={0.96}
-            stroke="#e2e8f0"
-            strokeWidth={0.8}
+            stroke={skin.label.border ?? 'none'}
+            strokeWidth={skin.label.border ? 0.8 : 0}
           />
           <text
             textAnchor="middle"
             dominantBaseline="central"
             style={{
               fontSize: Math.max(9, settings.fontSize - 1),
-              fontFamily: settings.fontFamily === 'default' ? undefined : settings.fontFamily,
+              fontFamily: FONT_FAMILIES[settings.fontFamily],
               fontWeight: 500,
-              fill: '#475569'
+              fill: skin.label.text
             }}
           >
             {label}

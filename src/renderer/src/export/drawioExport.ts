@@ -1,5 +1,6 @@
 import type { Diagram, Edge, Node } from '../types/diagram'
 import { autoDirection, edgeArrowOf, edgeDashedOf, edgePath } from '../utils/geom'
+import { resolveStyle, type StyleSkin } from '../theme/presets'
 
 /** XML 转义 */
 function esc(s: string): string {
@@ -10,8 +11,8 @@ function esc(s: string): string {
     .replace(/"/g, '&quot;')
 }
 
-/** 节点类型 → draw.io style */
-function nodeStyle(node: Node): string {
+/** 节点类型 → draw.io style（现代风保持 v0.9 原样，不加任何显式颜色） */
+function baseNodeStyle(node: Node): string {
   const base = 'whiteSpace=wrap;html=1;'
   switch (node.type) {
     case 'entity':
@@ -76,11 +77,35 @@ function nodeStyle(node: Node): string {
 }
 
 /**
+ * 论文线稿风在 draw.io 里的显式覆盖。
+ *
+ * draw.io 自己有一套默认配色（白底黑线也算接近），但字体、表头底色、泳道底色
+ * 都跟屏幕不一样；不写死就会出现"导出后表头变蓝、泳道标题条变白"的漂移。
+ * 现代风不加这些字段，保持 v0.9 的导出结果一个字节都不变。
+ */
+function paperOverrides(node: Node, skin: StyleSkin): string {
+  if (node.type === 'text' || node.type === 'annotation') {
+    return 'strokeColor=none;fillColor=none;fontColor=#000000;'
+  }
+  let out = 'strokeColor=#000000;fillColor=#ffffff;fontColor=#000000;'
+  if (node.type === 'table') out += 'swimlaneFillColor=#ffffff;'
+  if (node.type === 'swimlaneH' || node.type === 'swimlaneV') out += 'swimlaneFillColor=#f2f2f2;'
+  out += `fontFamily=SimSun;fontSize=${skin.font.size};`
+  return out
+}
+
+function nodeStyle(node: Node, skin: StyleSkin): string {
+  const base = baseNodeStyle(node)
+  return skin.monochrome ? base + paperOverrides(node, skin) : base
+}
+
+/**
  * Diagram → draw.io（.drawio）mxGraph XML。
  * 导出后可用 draw.io 桌面版/网页版打开继续精修排版。
  */
 export function diagramToDrawio(diagram: Diagram): string {
   const nodeMap = new Map(diagram.nodes.map((n) => [n.id, n]))
+  const skin = resolveStyle(diagram.settings.style)
   const cells: string[] = []
 
   // 根 cell
@@ -97,7 +122,7 @@ export function diagramToDrawio(diagram: Diagram): string {
     nodeCell.set(n.id, cellId - 1)
     const label = esc(n.label.replace(/\n/g, '<br>'))
     cells.push(
-      `<mxCell id="${id}" value="${label}" style="${nodeStyle(n)}" vertex="1" parent="1"><mxGeometry x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" as="geometry"/></mxCell>`
+      `<mxCell id="${id}" value="${label}" style="${nodeStyle(n, skin)}" vertex="1" parent="1"><mxGeometry x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" as="geometry"/></mxCell>`
     )
   }
 
@@ -133,11 +158,13 @@ export function diagramToDrawio(diagram: Diagram): string {
     // 折点照旧按显式路径点带过去 —— P2 会真正写 waypoints，现在先把通路铺好。
     const routing = e.routing ?? 'orthogonal'
     const edgeStyle =
-      routing === 'straight'
+      (routing === 'straight'
         ? `${dashed}rounded=0;${arrowStyle}`
         : routing === 'curved'
           ? `edgeStyle=orthogonalEdgeStyle;rounded=0;curved=1;jettySize=auto;${dashed}${arrowStyle}`
-          : `edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;${dashed}${arrowStyle}`
+          : `edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;${dashed}${arrowStyle}`) +
+      // 线稿风：draw.io 的连线默认是深蓝灰，不写死就会和屏幕上的纯黑不一致
+      (skin.monochrome ? `strokeColor=${skin.edge};fontColor=${skin.edge};fontFamily=SimSun;fontSize=${skin.font.size};` : '')
     cells.push(
       `<mxCell id="${id}" value="${esc(label)}" style="${edgeStyle}" edge="1" parent="1" source="${nodeCell.get(e.from)}" target="${nodeCell.get(e.to)}"><mxGeometry relative="1" as="geometry">${innerPoints ? `<Array as="points">${innerPoints}</Array>` : ''}</mxGeometry></mxCell>`
     )

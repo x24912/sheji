@@ -191,7 +191,21 @@ export const FONT_FAMILIES: Record<FontFamilyKey, string> = {
 
 export type Density = 'compact' | 'standard' | 'loose'
 
+/**
+ * 外观风格（皮肤）。
+ *
+ * - `modern`：v0.9 及以前的彩色现代风（低饱和填充 + 同色描边 + 柔和投影），默认值；
+ * - `paper`：论文线稿风（纯黑 1px 线、白底、无投影、直角、宋体、PK/FK 纯文字）。
+ *
+ * 风格只影响渲染（颜色/描边/圆角/投影/字体/标签底衬），
+ * 不改节点坐标、尺寸与生成结果 —— 所以切换风格不需要重新生成。
+ * 旧项目文件没有这个字段时由 sanitizeSettings 自动回落 `modern`。
+ */
+export type StyleId = 'modern' | 'paper'
+
 export interface DiagramSettings {
+  /** 外观风格 */
+  style: StyleId
   fontFamily: FontFamilyKey
   fontSize: number
   bold: 'normal' | 'bold' | 'bolder'
@@ -257,6 +271,7 @@ export interface DiagramSettings {
 }
 
 export const DEFAULT_SETTINGS: DiagramSettings = {
+  style: 'modern',
   fontFamily: 'default',
   fontSize: 13,
   bold: 'normal',

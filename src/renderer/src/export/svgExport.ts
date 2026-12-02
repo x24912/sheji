@@ -2,15 +2,9 @@ import type { Diagram, DiagramSettings, Edge, Node } from '../types/diagram'
 import { FONT_FAMILIES } from '../types/diagram'
 import { edgeArrowOf, edgeDashedOf, edgeRouteFor, pathCurve, pathD, pathStraight, placeEdgeLabels } from '../utils/geom'
 import {
-  EDGE_COLOR,
-  MUTED_TEXT_COLOR,
-  NODE_TEXT_COLOR,
-  SHADOW_FILTER_ID,
-  STROKE_WIDTH,
-  SWIMLANE_HEADER_FILL,
-  TABLE_ZEBRA,
-  nodeTheme
+  SHADOW_FILTER_ID
 } from '../theme/theme'
+import { resolveStyle, type StyleSkin } from '../theme/presets'
 import {
   TABLE_HEADER_H,
   connectorCircle,
@@ -54,12 +48,13 @@ const ND = ' draggable="false"'
  * 颜色一旦各写各的，就会出现"屏幕上标题条是浅灰、导出后变成白的"这类漂移。
  */
 
-/** 与画布一致的投影（导出后观感才和屏幕上一样） */
-function shadowAttr(node: Node): string {
-  return shapeSpec(node.type).shadow ? ` filter="url(#${SHADOW_FILTER_ID})"` : ''
+/** 与画布一致的投影（导出后观感才和屏幕上一样）：论文线稿风一律不投影 */
+function shadowAttr(node: Node, skin: StyleSkin): string {
+  return skin.shadowOf(node.type) ? ` filter="url(#${SHADOW_FILTER_ID})"` : ''
 }
 
 function textEl(x: number, y: number, content: string, s: DiagramSettings, opts: { underline?: boolean; anchor?: 'middle' | 'start' | 'end'; size?: number; fill?: string; weight?: number; maxWidth?: number } = {}): string {
+  const skin = resolveStyle(s.style)
   const size = opts.size ?? s.fontSize
   const lines = opts.maxWidth ? wrapTextByWidth(content, opts.maxWidth, size) : content.split('\n')
   const lineH = size * 1.3
@@ -73,27 +68,30 @@ function textEl(x: number, y: number, content: string, s: DiagramSettings, opts:
   return lines
     .map(
       (line, i) =>
-        `<text x="${x}" y="${startY + i * lineH}" text-anchor="${anchor}" font-family="${fontFamily(s)}" font-size="${size}" font-weight="${weight}" fill="${opts.fill ?? NODE_TEXT_COLOR}" ${deco}>${esc(line)}</text>`
+        `<text x="${x}" y="${startY + i * lineH}" text-anchor="${anchor}" font-family="${fontFamily(s)}" font-size="${size}" font-weight="${weight}" fill="${opts.fill ?? skin.text}" ${deco}>${esc(line)}</text>`
     )
     .join('')
 }
 
 function shapeOf(node: Node, s: DiagramSettings): string {
   const { x, y, w, h } = node
-  const theme = nodeTheme(node.type)
+  const skin = resolveStyle(s.style)
+  const theme = skin.nodeTheme(node.type)
   const spec = shapeSpec(node.type)
+  /** 圆角 / 投影都先问皮肤（论文线稿=直角、无投影；现代风跟随 registry） */
+  const rx = skin.radiusOf(node.type)
   // 样式覆盖（P1）与画布同一条规则：用户设过才覆盖，否则完全跟随主题
   const st = node.style
-  const sw = st?.strokeWidth ?? STROKE_WIDTH
+  const sw = st?.strokeWidth ?? skin.strokeWidth
   const fill = st?.fill ?? theme.fill
   const stroke = st?.stroke ?? theme.stroke
-  const sh = shadowAttr(node)
+  const sh = shadowAttr(node, skin)
   const g = (body: string): string => `<g${sh}>${body}</g>`
   const dash = st?.dash ? ` stroke-dasharray="${st.dash}"` : ''
   const base = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"${dash}${ND}`
   switch (spec.kind) {
     case 'rect':
-      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>`)
+      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>`)
     case 'stadium':
       return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(w, h) / 2}" ${base}/>`)
     case 'ellipse':
@@ -124,7 +122,7 @@ function shapeOf(node: Node, s: DiagramSettings): string {
       const bars = subprocessBars(node)
       const ln = `stroke="${stroke}" stroke-width="1"${ND}`
       return g(
-        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>` +
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>` +
           `<line x1="${bars.leftX}" y1="${y}" x2="${bars.leftX}" y2="${y + h}" ${ln}/>` +
           `<line x1="${bars.rightX}" y1="${y}" x2="${bars.rightX}" y2="${y + h}" ${ln}/>`
       )
@@ -147,7 +145,7 @@ function shapeOf(node: Node, s: DiagramSettings): string {
       )
     }
     case 'boundary':
-      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" fill="#f8fafc" fill-opacity="0.65" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="7 5"${ND}/>`
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${skin.boundaryFill}" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="7 5"${ND}/>`
     case 'swimlane': {
       // P2 的 swimlaneH（标题条在左，44 宽）/ swimlaneV（标题条在上，38 高）都落到这一支：
       // 两者的 spec.kind 都是 'swimlane'，朝向只能按 node.type 问 shapeRegistry。
@@ -163,8 +161,8 @@ function shapeOf(node: Node, s: DiagramSettings): string {
           ? `<line x1="${x}" y1="${body.y}" x2="${x + w}" y2="${body.y}" ${ln}/>`
           : `<line x1="${body.x}" y1="${y}" x2="${body.x}" y2="${y + h}" ${ln}/>`
       return g(
-        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>` +
-          `<rect x="${header.x}" y="${header.y}" width="${header.w}" height="${header.h}" rx="${spec.radius}" fill="${SWIMLANE_HEADER_FILL}"${ND}/>` +
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>` +
+          `<rect x="${header.x}" y="${header.y}" width="${header.w}" height="${header.h}" rx="${rx}" fill="${skin.swimlaneHeader}"${ND}/>` +
           divider
       )
     }
@@ -177,41 +175,56 @@ function shapeOf(node: Node, s: DiagramSettings): string {
       const showMark = s.showIndexMark
       const chipW = 26
       const chipH = Math.max(14, Math.min(18, s.rowH - 6))
-      const zebra = fields
-        .map((_, i) =>
-          i % 2 === 1
-            ? `<rect x="${x + 1}" y="${y + headerH + i * s.rowH}" width="${w - 2}" height="${s.rowH}" fill="${TABLE_ZEBRA}"${ND}/>`
-            : ''
-        )
-        .join('')
+      const tbl = skin.table
+      const zebra = tbl.zebra
+        ? fields
+            .map((_, i) =>
+              i % 2 === 1
+                ? `<rect x="${x + 1}" y="${y + headerH + i * s.rowH}" width="${w - 2}" height="${s.rowH}" fill="${tbl.zebra}"${ND}/>`
+                : ''
+            )
+            .join('')
+        : ''
       const gid = `head-${node.id}`
+      /** 表头只圆上面两个角（下面两个角要贴住表身，圆了会露白缺口） */
+      const headerPath =
+        rx > 0
+          ? `M ${x} ${y + rx} Q ${x} ${y} ${x + rx} ${y} L ${x + w - rx} ${y} Q ${x + w} ${y} ${x + w} ${y + rx} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z`
+          : `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z`
       let out =
-        `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="0">` +
-        `<stop offset="0%" stop-color="${theme.accent}"/><stop offset="100%" stop-color="${theme.accentTo}"/>` +
-        `</linearGradient></defs>` +
-        `<g${sh}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" fill="#ffffff" stroke="${stroke}" stroke-width="${sw}"${ND}/></g>` +
+        (tbl.headerFill === null
+          ? `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="0">` +
+            `<stop offset="0%" stop-color="${theme.accent}"/><stop offset="100%" stop-color="${theme.accentTo}"/>` +
+            `</linearGradient></defs>`
+          : '') +
+        `<g${sh}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="#ffffff" stroke="${stroke}" stroke-width="${sw}"${ND}/></g>` +
         zebra +
-        `<path d="M ${x} ${y + 8} Q ${x} ${y} ${x + 8} ${y} L ${x + w - 8} ${y} Q ${x + w} ${y} ${x + w} ${y + 8} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z" fill="url(#${gid})"${ND}/>` +
-        `<text x="${x + 10}" y="${y + 19}" font-family="${fontFamily(s)}" font-size="${s.fontSize}" font-weight="600" fill="#ffffff"${ND}>${esc(node.label)}</text>`
+        `<path d="${headerPath}" fill="${tbl.headerFill ?? `url(#${gid})`}"${ND}/>` +
+        (tbl.headerLine
+          ? `<line x1="${x}" y1="${y + headerH}" x2="${x + w}" y2="${y + headerH}" stroke="${tbl.headerLine}" stroke-width="1"${ND}/>`
+          : '') +
+        `<text x="${x + 10}" y="${y + 19}" font-family="${fontFamily(s)}" font-size="${s.fontSize}" font-weight="600" fill="${tbl.headerText}"${ND}>${esc(node.label)}</text>`
       fields.forEach((f, i) => {
         const fy = y + headerH + i * s.rowH
         const fcy = fy + s.rowH / 2
-        out += `<line x1="${x}" y1="${fy}" x2="${x + w}" y2="${fy}" stroke="#eef1f6" stroke-width="0.8"${ND}/>`
-        out += `<text x="${x + 10}" y="${fcy + s.fontSize * 0.35}" font-family="${fontFamily(s)}" font-size="${s.fontSize - 1}" fill="${NODE_TEXT_COLOR}"${s.pkUnderline && f.pk ? ' text-decoration="underline"' : ''}${ND}>${esc(f.name)}</text>`
+        const mark = f.pk ? tbl.pk : tbl.fk
+        out += `<line x1="${x}" y1="${fy}" x2="${x + w}" y2="${fy}" stroke="${tbl.divider}" stroke-width="0.8"${ND}/>`
+        out += `<text x="${x + 10}" y="${fcy + s.fontSize * 0.35}" font-family="${fontFamily(s)}" font-size="${s.fontSize - 1}" fill="${skin.text}"${s.pkUnderline && f.pk ? ' text-decoration="underline"' : ''}${ND}>${esc(f.name)}</text>`
         if (showType) {
-          out += `<text x="${x + w - 10 - (showMark && (f.pk || f.fk) ? chipW + 8 : 0)}" y="${fcy + (s.fontSize - 2) * 0.35}" text-anchor="end" font-family="${fontFamily(s)}" font-size="${s.fontSize - 2}" fill="${MUTED_TEXT_COLOR}"${ND}>${esc(f.type)}</text>`
+          out += `<text x="${x + w - 10 - (showMark && (f.pk || f.fk) ? chipW + 8 : 0)}" y="${fcy + (s.fontSize - 2) * 0.35}" text-anchor="end" font-family="${fontFamily(s)}" font-size="${s.fontSize - 2}" fill="${skin.muted}"${ND}>${esc(f.type)}</text>`
         }
-        if (showMark && (f.pk || f.fk)) {
-          const c = f.pk ? { f: '#fee2e2', t: '#b91c1c' } : { f: '#dbeafe', t: '#1d4ed8' }
+        if (showMark && (f.pk || f.fk) && tbl.mark !== 'none') {
           out +=
-            `<rect x="${x + w - 10 - chipW}" y="${fcy - chipH / 2}" width="${chipW}" height="${chipH}" rx="${chipH / 2}" fill="${c.f}"${ND}/>` +
-            `<text x="${x + w - 10 - chipW / 2}" y="${fcy + 3}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${s.fontSize - 3}" font-weight="700" fill="${c.t}"${ND}>${f.pk ? 'PK' : 'FK'}</text>`
+            (tbl.mark === 'chip'
+              ? `<rect x="${x + w - 10 - chipW}" y="${fcy - chipH / 2}" width="${chipW}" height="${chipH}" rx="${chipH / 2}" fill="${mark.fill}"${ND}/>`
+              : '') +
+            `<text x="${x + w - 10 - chipW / 2}" y="${fcy + 3}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${s.fontSize - 3}" font-weight="700" fill="${mark.text}"${ND}>${f.pk ? 'PK' : 'FK'}</text>`
         }
       })
       return out
     }
     default:
-      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${spec.radius}" ${base}/>`)
+      return g(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${base}/>`)
   }
 }
 
@@ -259,6 +272,7 @@ export function diagramBounds(diagram: Diagram): { x: number; y: number; w: numb
 /** Diagram → 独立 SVG 字符串（白色背景 + 内容裁剪，可直接保存/插入 Word） */
 export function diagramToSvg(diagram: Diagram, padding = 30): string {
   const s = diagram.settings
+  const skin = resolveStyle(s.style)
   const b = diagramBounds(diagram)
   const x = b.x - padding
   const y = b.y - padding
@@ -290,7 +304,7 @@ export function diagramToSvg(diagram: Diagram, padding = 30): string {
     const markerStart = arrow === 'start' || arrow === 'both' ? ' marker-start="url(#arrowstart)"' : ''
     const markerEnd = arrow === 'end' || arrow === 'both' ? ' marker-end="url(#arrowhead)"' : ''
     edgeParts.push(
-      `<path d="${d}" fill="none" stroke="${EDGE_COLOR}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"${dashed ? ' stroke-dasharray="6 4"' : ''}${markerStart}${markerEnd}/>`
+      `<path d="${d}" fill="none" stroke="${skin.edge}" stroke-width="${skin.edgeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashed ? ' stroke-dasharray="6 4"' : ''}${markerStart}${markerEnd}/>`
     )
     if (label) labelItems.push({ id: e.id, label, pts, from, to })
   }
@@ -300,8 +314,8 @@ export function diagramToSvg(diagram: Diagram, padding = 30): string {
     const box = labelBoxes.get(it.id)
     if (!box) continue
     edgeParts.push(
-      `<rect x="${box.x - box.w / 2}" y="${box.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.h / 2}" fill="#ffffff" fill-opacity="0.96" stroke="#e2e8f0" stroke-width="0.8"/>` +
-        `<text x="${box.x}" y="${box.y + 3.5}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${Math.max(9, s.fontSize - 1)}" fill="#475569">${esc(it.label)}</text>`
+      `<rect x="${box.x - box.w / 2}" y="${box.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${skin.label.radius === 'half' ? box.h / 2 : skin.label.radius}" fill="${skin.label.bg}" fill-opacity="0.96"${skin.label.border ? ` stroke="${skin.label.border}" stroke-width="0.8"` : ' stroke="none"'}/>` +
+        `<text x="${box.x}" y="${box.y + 3.5}" text-anchor="middle" font-family="${fontFamily(s)}" font-size="${Math.max(9, s.fontSize - 1)}" fill="${skin.label.text}">${esc(it.label)}</text>`
     )
   }
 
@@ -315,11 +329,11 @@ export function diagramToSvg(diagram: Diagram, padding = 30): string {
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(w)}" height="${Math.ceil(h)}" viewBox="${x} ${y} ${w} ${h}">\n` +
     `<defs>` +
-    `<marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto"><path d="M0,0.7 L7.5,3 L0,5.3 Z" fill="${EDGE_COLOR}"/></marker>` +
+    `<marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto"><path d="M0,0.7 L7.5,3 L0,5.3 Z" fill="${skin.edge}"/></marker>` +
     // 起点箭头：orient="auto" 会把 marker 的 +x 旋到线的行进方向，而出发箭头要"朝后"，
     // 所以路径相对 arrowhead 左右镜像（尖端落在 x=0），refX 取 7.5-7.2=0.3，
     // 让尖端正好贴在线的起点上 —— 与终点箭头贴住终点的距离一致。
-    `<marker id="arrowstart" markerWidth="7.5" markerHeight="6" refX="0.3" refY="3" orient="auto"><path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill="${EDGE_COLOR}"/></marker>` +
+    `<marker id="arrowstart" markerWidth="7.5" markerHeight="6" refX="0.3" refY="3" orient="auto"><path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill="${skin.edge}"/></marker>` +
     // 与画布同款投影：导出后插进 Word 也保留屏幕上的层次感
     `<filter id="${SHADOW_FILTER_ID}" x="-25%" y="-25%" width="150%" height="150%">` +
     `<feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.16"/>` +

@@ -4,7 +4,7 @@ cd /d "%~dp0"
 title Diagram Studio - build and package
 
 echo ============================================================
-echo   Diagram Studio v0.9.0 - build and package
+echo   Diagram Studio v0.9.1 - build and package
 echo   ^(please close the running application first^)
 echo ============================================================
 echo.
@@ -33,6 +33,6 @@ echo   Finished. exe files in the dist folder:
 echo ============================================================
 dir /b "dist\*.exe"
 echo.
-echo Next: copy  "Diagram Studio ... 0.9.0.exe"  from dist to the Desktop.
+echo Next: copy  "Diagram Studio ... 0.9.1.exe"  from dist to the Desktop.
 echo.
 pause

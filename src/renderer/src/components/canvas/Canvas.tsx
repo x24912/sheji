@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useDiagramStore, sortByZ } from '../../store/useDiagramStore'
 import type { DiagramKind, DiagramSettings, Edge, EdgeDirection, Node, NodeStyle, PortId } from '../../types/diagram'
+import { FONT_FAMILIES } from '../../types/diagram'
 import { MAX_SCALE, MIN_SCALE, clampScale, computeFitViewport, zoomAt } from '../../utils/viewport'
 import { edgeRouteFor, placeEdgeLabels, portAnchor, type Pt } from '../../utils/geom'
 import { nodesInMarquee, type Box, type Guide as GuideLine } from '../../utils/align'
@@ -13,7 +14,8 @@ import { PORTS, insertWaypointOnRoute, nearestPort, removeWaypoint, resolveDropT
  * 与吸附阈值（SNAP_SCREEN_PX）是同一套考虑。
  */
 const PORT_HIT_SCREEN_PX = 11
-import { CANVAS_BG, EDGE_COLOR, SELECT_COLOR, SHADOW_FILTER_ID } from '../../theme/theme'
+import { SHADOW_FILTER_ID } from '../../theme/theme'
+import { resolveStyle } from '../../theme/presets'
 import { nodeHitBox } from '../../theme/shapeRegistry'
 import { makeNode, type ShapeDef } from '../panels/shapeDefs'
 import AlignToolbar from './AlignToolbar'
@@ -201,6 +203,8 @@ export default function Canvas({
 
   const kind = diagram.kind
   const settings = diagram.settings
+  /** 当前外观风格：画布底色 / 网格 / 箭头颜色都跟着它走（与导出一致） */
+  const skin = resolveStyle(settings.style)
 
   /** 隐藏节点不参与渲染、命中与吸附；层级按 zIndex 排（没设过则保持原顺序） */
   const visibleNodes = useMemo(() => sortByZ(diagram.nodes.filter((n) => !n.hidden)), [diagram.nodes])
@@ -1575,7 +1579,7 @@ export default function Canvas({
     <div
       ref={containerRef}
       data-draggable="false"
-      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: CANVAS_BG }}
+      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: skin.canvasBg }}
     >
       <svg
         ref={svgRef}
@@ -1604,18 +1608,18 @@ export default function Canvas({
       >
         <defs>
           <marker id="arrowhead" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">
-            <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={EDGE_COLOR} />
+            <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={skin.edge} />
           </marker>
           {/* 选中态用另一套箭头：marker 不会继承 stroke 颜色，只能按颜色各备一份 */}
           <marker id="arrowheadSel" markerWidth="7.5" markerHeight="6" refX="7.2" refY="3" orient="auto">
-            <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={SELECT_COLOR} />
+            <path d="M0,0.7 L7.5,3 L0,5.3 Z" fill={skin.selection} />
           </marker>
           {/* 起点箭头（双向/反向）：镜像的三角，方向与终点箭头相反 */}
           <marker id="arrowtail" markerWidth="7.5" markerHeight="6" refX="0" refY="3" orient="auto">
-            <path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill={EDGE_COLOR} />
+            <path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill={skin.edge} />
           </marker>
           <marker id="arrowtailSel" markerWidth="7.5" markerHeight="6" refX="0" refY="3" orient="auto">
-            <path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill={SELECT_COLOR} />
+            <path d="M7.5,0.7 L0,3 L7.5,5.3 Z" fill={skin.selection} />
           </marker>
           {/* 点状/细网格用一个 pattern 填满视口，替代原先 160 个 <line> 节点 */}
           {/* 节点投影：属性节点为性能考虑不加 */}
@@ -1626,7 +1630,7 @@ export default function Canvas({
             <path
               d={`M ${GRID_SIZE} 0 L 0 0 0 ${GRID_SIZE}`}
               fill="none"
-              stroke="#e6ecf4"
+              stroke={skin.grid}
               strokeWidth={1}
             />
           </pattern>
@@ -1841,6 +1845,8 @@ export default function Canvas({
           scale={scale}
           tx={tx}
           ty={ty}
+          fontFamily={FONT_FAMILIES[settings.fontFamily]}
+          fontSize={settings.fontSize}
           onSave={(label) => saveEdit(editingId, label)}
           onCancel={() => setEditingId(null)}
         />

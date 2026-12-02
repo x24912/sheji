@@ -7,12 +7,15 @@ interface InlineEditorProps {
   /** 视口平移偏移（SVG transform 的 translate） */
   tx: number
   ty: number
+  /** 正在编辑的字体（与画布上该节点的文字保持一致，论文线稿下也是宋体） */
+  fontFamily: string
+  fontSize: number
   onSave: (label: string) => void
   onCancel: () => void
 }
 
 /** 双击节点后的就地文本编辑（DOM 覆盖层，跟随 SVG 坐标 + 视口变换） */
-export default function InlineEditor({ node, scale, tx, ty, onSave, onCancel }: InlineEditorProps): JSX.Element {
+export default function InlineEditor({ node, scale, tx, ty, fontFamily, fontSize, onSave, onCancel }: InlineEditorProps): JSX.Element {
   const ref = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -53,8 +56,8 @@ export default function InlineEditor({ node, scale, tx, ty, onSave, onCancel }: 
           border: '2px solid #1a73e8',
           borderRadius: 4,
           padding: 4,
-          fontSize: 13,
-          fontFamily: 'inherit',
+          fontSize,
+          fontFamily,
           outline: 'none',
           boxSizing: 'border-box',
           textAlign: 'center',

@@ -39,10 +39,20 @@ async function main() {
    * 想看窗口跑就 `DS_TEST_VISIBLE=1 node .review/verify-packaged.cjs`。
    */
   const hidden = process.env.DS_TEST_VISIBLE !== '1'
+  /**
+   * 从子进程环境里摘掉 `ELECTRON_RUN_AS_NODE`。
+   *
+   * 某些终端 / CI 会带着这个变量（DSH、VS Code 集成终端都可能），它会让 Electron
+   * 退化成纯 Node 进程：不开窗口、不暴露调试端口，于是本脚本在 20s 后报
+   * "未能在 20s 内暴露调试目标"— 这是环境造成的假失败，不是打包坏了。
+   * `smoke.cjs` 早就有同样的处理，这里补齐，免得下次再排查一遍。
+   */
+  const childEnv = { ...process.env, DS_TEST_HIDDEN: hidden ? '1' : '0' }
+  delete childEnv.ELECTRON_RUN_AS_NODE
   const child = spawn(
     EXE,
     [`--remote-debugging-port=${PORT}`, `--user-data-dir=${userDataDir}`, '--no-first-run'],
-    { stdio: 'ignore', detached: false, env: { ...process.env, DS_TEST_HIDDEN: hidden ? '1' : '0' } }
+    { stdio: 'ignore', detached: false, env: childEnv }
   )
   console.log(hidden ? '[verify] 隐藏窗口模式（屏幕上不会出现窗口）' : '[verify] 可见窗口模式')
 

@@ -1,17 +1,7 @@
 import { memo, type CSSProperties } from 'react'
-import type { DiagramSettings, Node } from '../../types/diagram'
-import {
-  FK_CHIP,
-  MUTED_TEXT_COLOR,
-  NODE_TEXT_COLOR,
-  PK_CHIP,
-  SELECT_COLOR,
-  SHADOW_FILTER_ID,
-  STROKE_WIDTH,
-  SWIMLANE_HEADER_FILL,
-  TABLE_ZEBRA,
-  nodeTheme
-} from '../../theme/theme'
+import { FONT_FAMILIES, type DiagramSettings, type Node } from '../../types/diagram'
+import { resolveStyle, type StyleSkin } from '../../theme/presets'
+import { SHADOW_FILTER_ID } from '../../theme/theme'
 import {
   TABLE_HEADER_H,
   connectorCircle,
@@ -40,12 +30,15 @@ interface ShapeProps {
 }
 
 /** 统一的字体样式（画布与导出保持同一套视觉） */
-function fontStyle(settings: DiagramSettings, size = settings.fontSize): CSSProperties {
+function fontStyle(settings: DiagramSettings, skin: StyleSkin, size = settings.fontSize): CSSProperties {
   return {
-    fontFamily: settings.fontFamily === 'default' ? undefined : settings.fontFamily,
+    // 这里必须把字体 key 映射成真正的 font-family 串：
+    // 以前直接把 'songti' 这类 key 塞进 CSS，浏览器认不出，选宋体等于没选
+    //（而 SVG 导出走的是 FONT_FAMILIES，于是"屏幕雅黑、导出宋体"）。
+    fontFamily: FONT_FAMILIES[settings.fontFamily],
     fontSize: size,
     fontWeight: settings.bold === 'bolder' ? 700 : settings.bold === 'bold' ? 600 : 400,
-    fill: NODE_TEXT_COLOR,
+    fill: skin.text,
     userSelect: 'none',
     pointerEvents: 'none'
   }
@@ -59,10 +52,12 @@ function fontStyle(settings: DiagramSettings, size = settings.fontSize): CSSProp
 function TextInShape({
   node,
   settings,
+  skin,
   size
 }: {
   node: Node
   settings: DiagramSettings
+  skin: StyleSkin
   size: number
 }): JSX.Element {
   const lay = labelLayout(node.type, node, size)
@@ -79,7 +74,7 @@ function TextInShape({
           x={lay.anchor === 'middle' ? lay.cx : lay.startX}
           y={startY + i * lineH}
           textAnchor={lay.anchor === 'middle' ? 'middle' : 'start'}
-          style={fontStyle(settings, size)}
+          style={fontStyle(settings, skin, size)}
           textDecoration={underline ? 'underline' : undefined}
         >
           {line}
@@ -92,8 +87,13 @@ function TextInShape({
 function NodeShapeImpl(props: ShapeProps): JSX.Element {
   const { node, settings, selected, editing } = props
   const { x, y, w, h } = node
-  const theme = nodeTheme(node.type)
+  /** 当前图的外观风格（切换风格后 memo 会因 settings 变化而重渲染） */
+  const skin = resolveStyle(settings.style)
+  const theme = skin.nodeTheme(node.type)
   const spec = shapeSpec(node.type)
+  /** 圆角 / 投影都先问皮肤：论文线稿要直角、无投影，现代风则跟随 registry */
+  const radius = skin.radiusOf(node.type)
+  const shadow = skin.shadowOf(node.type)
   /**
    * 样式覆盖（P1）：属性面板与格式刷写的是 node.style。
    * 缺省时完全走主题，所以旧项目文件的渲染结果一个像素都不会变。
@@ -101,15 +101,15 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
    * 用户就看不到自己选中了什么。
    */
   const st = node.style
-  const stroke = selected ? SELECT_COLOR : (st?.stroke ?? theme.stroke)
-  const strokeW = selected ? 2 : (st?.strokeWidth ?? STROKE_WIDTH)
+  const stroke = selected ? skin.selection : (st?.stroke ?? theme.stroke)
+  const strokeW = selected ? 2 : (st?.strokeWidth ?? skin.strokeWidth)
   const common = {
     fill: st?.fill ?? theme.fill,
     stroke,
     strokeWidth: strokeW,
     strokeLinejoin: 'round' as const,
     strokeDasharray: st?.dash,
-    filter: spec.shadow ? `url(#${SHADOW_FILTER_ID})` : undefined
+    filter: shadow ? `url(#${SHADOW_FILTER_ID})` : undefined
   }
   /** 选中光晕：不同形状各用各的轮廓，椭圆形状用椭圆光晕 */
   const halo = selected ? (
@@ -120,7 +120,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         rx={w / 2 + 4}
         ry={h / 2 + 4}
         fill="none"
-        stroke={SELECT_COLOR}
+        stroke={skin.selection}
         strokeOpacity={0.25}
         strokeWidth={5}
         pointerEvents="none"
@@ -131,9 +131,9 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         y={y - 3}
         width={w + 6}
         height={h + 6}
-        rx={spec.radius + 2}
+        rx={radius + 2}
         fill="none"
-        stroke={SELECT_COLOR}
+        stroke={skin.selection}
         strokeOpacity={0.25}
         strokeWidth={5}
         pointerEvents="none"
@@ -144,7 +144,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
   const shape = (() => {
     switch (spec.kind) {
       case 'rect':
-        return <rect x={x} y={y} width={w} height={h} rx={spec.radius} {...common} />
+        return <rect x={x} y={y} width={w} height={h} rx={radius} {...common} />
       case 'stadium':
         return <rect x={x} y={y} width={w} height={h} rx={Math.min(w, h) / 2} {...common} />
       case 'ellipse':
@@ -171,7 +171,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         const bars = subprocessBars(node)
         return (
           <g>
-            <rect x={x} y={y} width={w} height={h} rx={spec.radius} {...common} />
+            <rect x={x} y={y} width={w} height={h} rx={radius} {...common} />
             <line x1={bars.leftX} y1={y} x2={bars.leftX} y2={y + h} stroke={theme.stroke} strokeWidth={1} />
             <line x1={bars.rightX} y1={y} x2={bars.rightX} y2={y + h} stroke={theme.stroke} strokeWidth={1} />
           </g>
@@ -189,8 +189,8 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
             y={y}
             width={w}
             height={h}
-            rx={spec.radius}
-            fill="rgba(248,250,252,0.65)"
+            rx={radius}
+            fill={skin.boundaryFill}
             stroke={stroke}
             strokeWidth={strokeW}
             strokeDasharray="7 5"
@@ -200,21 +200,21 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         /**
          * 泳道（P2）：外框 + 标题条。
          *
-         * 几何取自 shapeRegistry.swimlaneParts、底色取自 theme.SWIMLANE_HEADER_FILL，
+         * 几何取自 shapeRegistry.swimlaneParts、底色取自皮肤（skin.swimlaneHeader），
          * 与 SVG / drawio 导出是同一份契约 —— 三处各写一份的话，
          * 标题条厚度或底色迟早会漂（这正是 shapeRegistry 存在的理由）。
          */
         const parts = swimlaneParts(node, swimlaneOrientation(node.type))
         return (
           <g>
-            <rect x={x} y={y} width={w} height={h} rx={spec.radius} fill={theme.fill} stroke={stroke} strokeWidth={strokeW} />
+            <rect x={x} y={y} width={w} height={h} rx={radius} fill={theme.fill} stroke={stroke} strokeWidth={strokeW} />
             <rect
               x={parts.header.x}
               y={parts.header.y}
               width={parts.header.w}
               height={parts.header.h}
-              rx={spec.radius}
-              fill={SWIMLANE_HEADER_FILL}
+              rx={radius}
+              fill={skin.swimlaneHeader}
               stroke={stroke}
               strokeWidth={strokeW}
             />
@@ -242,7 +242,9 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         )
       }
       case 'table': {
-        // ERD 表格：圆角卡片 + 渐变表头 + 斑马纹字段行 + PK/FK 小标签
+        // ERD 表格：圆角卡片 + 表头 + 斑马纹字段行 + PK/FK 标记
+        // 表头/斑马纹/标记的画法都走皮肤：现代风=渐变表头+彩标，
+        // 论文线稿=白底黑线表头+纯文字 PK/FK（见 theme/presets.ts）
         const fields = (node.data?.fields ?? []) as Array<{ name: string; type: string; pk: boolean; fk: boolean }>
         const headerH = TABLE_HEADER_H
         const showType = settings.showFieldType
@@ -250,48 +252,57 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         const chipW = 26
         const chipH = Math.max(14, Math.min(18, settings.rowH - 6))
         const gradId = `tbl-head-${node.id}`
-        const fieldFont = settings.fontFamily === 'default' ? undefined : settings.fontFamily
+        const fieldFont = FONT_FAMILIES[settings.fontFamily]
+        const tbl = skin.table
+        /** 表头只圆上面两个角（下面的角要贴住表身，圆了会露出白缺口） */
+        const headerPath =
+          radius > 0
+            ? `M ${x} ${y + radius} Q ${x} ${y} ${x + radius} ${y} L ${x + w - radius} ${y} Q ${x + w} ${y} ${x + w} ${y + radius} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z`
+            : `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z`
         return (
           <g>
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={theme.accent} />
-                <stop offset="100%" stopColor={theme.accentTo} />
-              </linearGradient>
-            </defs>
+            {tbl.headerFill === null && (
+              <defs>
+                <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stopColor={theme.accent} />
+                  <stop offset="100%" stopColor={theme.accentTo} />
+                </linearGradient>
+              </defs>
+            )}
             <rect
               x={x}
               y={y}
               width={w}
               height={h}
-              rx={spec.radius}
+              rx={radius}
               fill="#ffffff"
               stroke={stroke}
               strokeWidth={strokeW}
-              filter={spec.shadow ? `url(#${SHADOW_FILTER_ID})` : undefined}
+              filter={shadow ? `url(#${SHADOW_FILTER_ID})` : undefined}
             />
-            {fields.map((_, i) =>
-              i % 2 === 1 ? (
-                <rect
-                  key={i}
-                  x={x + 1}
-                  y={y + headerH + i * settings.rowH}
-                  width={w - 2}
-                  height={settings.rowH}
-                  fill={TABLE_ZEBRA}
-                />
-              ) : null
+            {tbl.zebra &&
+              fields.map((_, i) =>
+                i % 2 === 1 ? (
+                  <rect
+                    key={i}
+                    x={x + 1}
+                    y={y + headerH + i * settings.rowH}
+                    width={w - 2}
+                    height={settings.rowH}
+                    fill={tbl.zebra!}
+                  />
+                ) : null
+              )}
+            <path d={headerPath} fill={tbl.headerFill ?? `url(#${gradId})`} />
+            {tbl.headerLine && (
+              <line x1={x} y1={y + headerH} x2={x + w} y2={y + headerH} stroke={tbl.headerLine} strokeWidth={1} />
             )}
-            <path
-              d={`M ${x} ${y + 8} Q ${x} ${y} ${x + 8} ${y} L ${x + w - 8} ${y} Q ${x + w} ${y} ${x + w} ${y + 8} L ${x + w} ${y + headerH} L ${x} ${y + headerH} Z`}
-              fill={`url(#${gradId})`}
-            />
             <text
               x={x + 10}
               y={y + 19}
               fontSize={settings.fontSize}
               fontWeight={600}
-              fill="#ffffff"
+              fill={tbl.headerText}
               fontFamily={fieldFont}
               style={{ pointerEvents: 'none' }}
             >
@@ -300,14 +311,15 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
             {fields.map((f, i) => {
               const fy = y + headerH + i * settings.rowH
               const fcy = fy + settings.rowH / 2
+              const mark = f.pk ? tbl.pk : tbl.fk
               return (
                 <g key={i}>
-                  <line x1={x} y1={fy} x2={x + w} y2={fy} stroke="#eef1f6" strokeWidth={0.8} />
+                  <line x1={x} y1={fy} x2={x + w} y2={fy} stroke={tbl.divider} strokeWidth={0.8} />
                   <text
                     x={x + 10}
                     y={fcy + settings.fontSize * 0.35}
                     fontSize={settings.fontSize - 1}
-                    fill={NODE_TEXT_COLOR}
+                    fill={skin.text}
                     fontFamily={fieldFont}
                     textDecoration={settings.pkUnderline && f.pk ? 'underline' : undefined}
                     style={{ pointerEvents: 'none' }}
@@ -320,30 +332,32 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
                       y={fcy + (settings.fontSize - 2) * 0.35}
                       textAnchor="end"
                       fontSize={settings.fontSize - 2}
-                      fill={MUTED_TEXT_COLOR}
+                      fill={skin.muted}
                       fontFamily={fieldFont}
                       style={{ pointerEvents: 'none' }}
                     >
                       {f.type}
                     </text>
                   )}
-                  {showMark && (f.pk || f.fk) && (
+                  {showMark && (f.pk || f.fk) && tbl.mark !== 'none' && (
                     <g>
-                      <rect
-                        x={x + w - 10 - chipW}
-                        y={fcy - chipH / 2}
-                        width={chipW}
-                        height={chipH}
-                        rx={chipH / 2}
-                        fill={f.pk ? PK_CHIP.fill : FK_CHIP.fill}
-                      />
+                      {tbl.mark === 'chip' && (
+                        <rect
+                          x={x + w - 10 - chipW}
+                          y={fcy - chipH / 2}
+                          width={chipW}
+                          height={chipH}
+                          rx={chipH / 2}
+                          fill={mark.fill}
+                        />
+                      )}
                       <text
                         x={x + w - 10 - chipW / 2}
                         y={fcy + 3}
                         textAnchor="middle"
                         fontSize={settings.fontSize - 3}
                         fontWeight={700}
-                        fill={f.pk ? PK_CHIP.text : FK_CHIP.text}
+                        fill={mark.text}
                         style={{ pointerEvents: 'none' }}
                       >
                         {f.pk ? 'PK' : 'FK'}
@@ -359,7 +373,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
       case 'none':
         return null
       default:
-        return <rect x={x} y={y} width={w} height={h} rx={spec.radius} {...common} />
+        return <rect x={x} y={y} width={w} height={h} rx={radius} {...common} />
     }
   })()
 
@@ -368,7 +382,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
     if (spec.kind === 'stickman') {
       // 角色名画在图形下方
       return (
-        <text x={x + w / 2} y={y + h + 14} textAnchor="middle" style={fontStyle(settings)}>
+        <text x={x + w / 2} y={y + h + 14} textAnchor="middle" style={fontStyle(settings, skin)}>
           {node.label}
         </text>
       )
@@ -379,7 +393,7 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
         <text
           x={x + 12}
           y={y + 18}
-          style={{ ...fontStyle(settings, settings.fontSize + 2), fontWeight: 600 }}
+          style={{ ...fontStyle(settings, skin, settings.fontSize + 2), fontWeight: 600 }}
         >
           {node.label}
         </text>
@@ -387,14 +401,14 @@ function NodeShapeImpl(props: ShapeProps): JSX.Element {
     }
     if (spec.kind === 'none') {
       return (
-        <text x={x} y={y + 14} textAnchor="start" style={fontStyle(settings)}>
+        <text x={x} y={y + 14} textAnchor="start" style={fontStyle(settings, skin)}>
           {node.label}
         </text>
       )
     }
     // 属性（字段名）字号小一号，避免拥挤
     const size = node.type === 'attribute' ? settings.fontSize - 1 : settings.fontSize
-    return <TextInShape node={node} settings={settings} size={size} />
+    return <TextInShape node={node} settings={settings} skin={skin} size={size} />
   })()
 
   return (
