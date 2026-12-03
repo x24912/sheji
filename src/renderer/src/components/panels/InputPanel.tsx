@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import type { DiagramKind } from '../../types/diagram'
 import type { Table } from '../../parsers/sqlParser'
-import { SAMPLE_DFD0, SAMPLE_DFD_TOP } from '../../parsers/dfdSamples'
+import { SAMPLE_DFD0, SAMPLE_DFD1, SAMPLE_DFD_TOP } from '../../parsers/dfdSamples'
 
 export const SAMPLE_SQL = `-- 用户表
 CREATE TABLE \`users\` (
@@ -127,6 +127,8 @@ export interface Inputs {
   dfdTop: string
   /** 0 层数据流图文本 */
   dfd0: string
+  /** 1 层数据流图文本（展开某一个父加工） */
+  dfd1: string
   usecaseRoleMode: 'single' | 'multi'
   systemTitle: string
 }
@@ -139,6 +141,7 @@ export const EMPTY_INPUTS: Inputs = {
   flowchart: '',
   dfdTop: '',
   dfd0: '',
+  dfd1: '',
   usecaseRoleMode: 'multi',
   systemTitle: '在线商城系统'
 }
@@ -206,8 +209,20 @@ function InputPanelImpl(props: InputPanelProps): JSX.Element {
         return '系统 + 外部实体 + 数据流 → 顶层数据流图'
       case 'dfd0':
         return '外部实体 / 处理 / 数据存储 / 数据流 → 0 层数据流图'
+      case 'dfd1':
+        return '父加工 + 子加工（1.1 / 1.2 …）+ 数据流 → 1 层数据流图'
     }
   })()
+
+  /**
+   * 三个 DFD 图种共用一块输入区，但文本分开存：
+   * 顶层图要「系统」，0 层图要「处理」，1 层图要「父加工 + 子加工」，
+   * 切标签时互相覆盖会让人以为输入丢了。
+   */
+  const dfdValue = kind === 'dfdTop' ? inputs.dfdTop : kind === 'dfd0' ? inputs.dfd0 : inputs.dfd1
+  const dfdPatch = (v: string): Partial<Inputs> =>
+    kind === 'dfdTop' ? { dfdTop: v } : kind === 'dfd0' ? { dfd0: v } : { dfd1: v }
+  const dfdSample = kind === 'dfdTop' ? SAMPLE_DFD_TOP : kind === 'dfd0' ? SAMPLE_DFD0 : SAMPLE_DFD1
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
@@ -342,35 +357,38 @@ function InputPanelImpl(props: InputPanelProps): JSX.Element {
         </>
       )}
 
-      {(kind === 'dfdTop' || kind === 'dfd0') && (
+      {(kind === 'dfdTop' || kind === 'dfd0' || kind === 'dfd1') && (
         <>
           <textarea
-            value={kind === 'dfdTop' ? inputs.dfdTop : inputs.dfd0}
-            onChange={(e) => setInputs(kind === 'dfdTop' ? { dfdTop: e.target.value } : { dfd0: e.target.value })}
+            value={dfdValue}
+            onChange={(e) => setInputs(dfdPatch(e.target.value))}
             placeholder={
               kind === 'dfdTop'
                 ? '系统：你的系统名称\n外部实体：管理员，用户\n数据流：\n  管理员 -> 系统：广告管理\n  系统 -> 管理员：分析报表'
-                : '外部实体：管理员，用户\n处理：1 广告投放；2 查看广告\n数据存储：D1 点击信息\n数据流：\n  管理员 -> 1 广告投放：广告管理\n  1 广告投放 -> D1 点击信息：广告信息'
+                : kind === 'dfd0'
+                  ? '外部实体：管理员，用户\n处理：1 广告投放；2 查看广告\n数据存储：D1 点击信息\n数据流：\n  管理员 -> 1 广告投放：广告管理\n  1 广告投放 -> D1 点击信息：广告信息'
+                  : '父加工：1 广告投放\n外部实体：管理员，用户\n子加工：1.1 广告创建；1.2 广告审核；1.3 广告发布\n数据存储：D1 点击信息\n数据流：\n  1.1 广告创建 -> 1.2 广告审核：待审广告'
             }
             style={{ ...textareaStyle, minHeight: 280 }}
           />
           <div style={{ fontSize: 12, color: '#888', lineHeight: 1.6 }}>
-            处理编号写 <b>1 广告投放</b>，数据存储写 <b>D1 点击信息</b>；
-            数据流格式 <b>A -&gt; B：标签</b>，编号、名字或「编号 名字」都能识别。
+            {kind === 'dfd1' ? (
+              <>
+                先写 <b>父加工：1 广告投放</b>，再用 <b>子加工：1.1 广告创建</b> 这种编号；
+                只写 1/2 时会自动补成 1.1/1.2。数据流格式 <b>A -&gt; B：标签</b>。
+              </>
+            ) : (
+              <>
+                处理编号写 <b>1 广告投放</b>，数据存储写 <b>D1 点击信息</b>；
+                数据流格式 <b>A -&gt; B：标签</b>，编号、名字或「编号 名字」都能识别。
+              </>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              style={btnGhost}
-              onClick={() =>
-                setInputs(kind === 'dfdTop' ? { dfdTop: SAMPLE_DFD_TOP } : { dfd0: SAMPLE_DFD0 })
-              }
-            >
+            <button style={btnGhost} onClick={() => setInputs(dfdPatch(dfdSample))}>
               加载示例
             </button>
-            <button
-              style={btnGhost}
-              onClick={() => setInputs(kind === 'dfdTop' ? { dfdTop: '' } : { dfd0: '' })}
-            >
+            <button style={btnGhost} onClick={() => setInputs(dfdPatch(''))}>
               清空重画
             </button>
           </div>
@@ -393,7 +411,9 @@ function InputPanelImpl(props: InputPanelProps): JSX.Element {
                       ? '业务流程图'
                       : kind === 'dfdTop'
                         ? '顶层数据流图'
-                        : '0 层数据流图'
+                        : kind === 'dfd0'
+                          ? '0 层数据流图'
+                          : '1 层数据流图'
         }`}
       </button>
     </div>

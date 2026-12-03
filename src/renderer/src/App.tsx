@@ -18,7 +18,7 @@ import { generateErd } from './generators/erdGenerator'
 import { generateStructure } from './generators/structureGenerator'
 import { generateUsecase } from './generators/usecaseGenerator'
 import { generateFlowchart } from './generators/flowchartGenerator'
-import { generateDfd0, generateDfdTop } from './generators/dfdGenerator'
+import { generateDfd0, generateDfd1, generateDfdTop } from './generators/dfdGenerator'
 import { parseDfd } from './parsers/dfdParser'
 import { instantiateTemplate } from './generators/flowTemplates'
 import { diagramToSvg } from './export/svgExport'
@@ -34,7 +34,8 @@ const KINDS: Array<{ key: DiagramKind; label: string }> = [
   { key: 'usecase', label: '用例图' },
   { key: 'flowchart', label: '流程图' },
   { key: 'dfdTop', label: '顶层DFD' },
-  { key: 'dfd0', label: '0层DFD' }
+  { key: 'dfd0', label: '0层DFD' },
+  { key: 'dfd1', label: '1层DFD' }
 ]
 
 export default function App(): JSX.Element {
@@ -171,8 +172,8 @@ export default function App(): JSX.Element {
             return
           }
           commitGenerated(generateFlowchart({ text: inputs.flowchart, settings }))
-        } else if (kind === 'dfdTop' || kind === 'dfd0') {
-          const text = kind === 'dfdTop' ? inputs.dfdTop : inputs.dfd0
+        } else if (kind === 'dfdTop' || kind === 'dfd0' || kind === 'dfd1') {
+          const text = kind === 'dfdTop' ? inputs.dfdTop : kind === 'dfd0' ? inputs.dfd0 : inputs.dfd1
           if (!text.trim()) {
             setStatus({ ok: false, text: '请输入数据流图文本' })
             return
@@ -181,7 +182,9 @@ export default function App(): JSX.Element {
           const res =
             kind === 'dfdTop'
               ? generateDfdTop({ spec, settings })
-              : generateDfd0({ spec, settings })
+              : kind === 'dfd0'
+                ? generateDfd0({ spec, settings })
+                : generateDfd1({ spec, settings })
           if (res.diagram.nodes.length === 0) {
             setStatus({ ok: false, text: spec.errors[0] ?? '没有解析到可生成的外部实体 / 处理 / 数据存储' })
             return
@@ -350,13 +353,13 @@ export default function App(): JSX.Element {
   /** 稳定的“生成当前图”回调：拖拽节点时不再因内联箭头函数导致左侧面板重渲染 */
   const handleGenerate = useCallback(() => doGenerate(activeKind, mergeMode), [doGenerate, activeKind, mergeMode])
   const isErKind = activeKind === 'erTotal' || activeKind === 'erSingle' || activeKind === 'erd'
-  const isDfdKind = activeKind === 'dfdTop' || activeKind === 'dfd0'
+  const isDfdKind = activeKind === 'dfdTop' || activeKind === 'dfd0' || activeKind === 'dfd1'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* ===== 顶部工具栏 ===== */}
       <div style={toolbarStyle}>
-        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.9.2</strong>
+        <strong style={{ fontSize: 15, marginRight: 4 }}>Diagram Studio v0.9.3</strong>
         <div style={{ display: 'flex', gap: 4 }}>
           {KINDS.map((k) => (
             <button

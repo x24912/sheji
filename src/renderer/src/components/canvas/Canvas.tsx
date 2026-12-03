@@ -77,6 +77,8 @@ function newNodeFor(kind: DiagramKind, x: number, y: number, s: DiagramSettings)
       return { ...base, type: 'external', w: 116, h: 48 }
     case 'dfd0':
       return { ...base, type: 'dfdProcess', w: 132, h: 58, data: { code: '' } }
+    case 'dfd1':
+      return { ...base, type: 'dfdProcess', w: 132, h: 58, data: { code: '' } }
     default:
       return { ...base, type: 'entity', w: s.entityW, h: s.entityH }
   }

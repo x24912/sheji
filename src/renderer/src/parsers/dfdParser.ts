@@ -4,8 +4,10 @@
  * 采用"分节 + 数据流行"的纯文本格式，尽量宽容：
  *
  *   系统：基于 Spark 的广告点击实时分析系统     （顶层图用，可省略）
+ *   父加工：1 广告投放                          （1 层图用：要展开哪个加工）
  *   外部实体：管理员，用户
  *   处理：1 广告投放；2 查看广告
+ *   子加工：1.1 广告创建；1.2 广告审核
  *   数据存储：D1 点击信息；D2 用户信息
  *   数据流：
  *     管理员 -> 1 广告投放：广告管理
@@ -38,6 +40,8 @@ export interface DfdFlowSpec {
 
 export interface DfdSpec {
   system: string
+  /** 1 层图要展开的父加工（0 层图里的某一个加工）；没有写就从子加工编号推断 */
+  parent?: DfdItem
   externals: DfdItem[]
   processes: DfdItem[]
   stores: DfdItem[]
@@ -45,10 +49,12 @@ export interface DfdSpec {
   errors: string[]
 }
 
-const SECTION_RE: Array<{ key: 'system' | 'external' | 'process' | 'store' | 'flow'; re: RegExp }> = [
+const SECTION_RE: Array<{ key: 'system' | 'parent' | 'external' | 'process' | 'store' | 'flow'; re: RegExp }> = [
   { key: 'system', re: /^(?:系统|顶层系统|系统名称)\s*[:：]\s*(.*)$/ },
+  { key: 'parent', re: /^(?:父加工|父处理|父过程)\s*[:：]\s*(.*)$/ },
   { key: 'external', re: /^(?:外部实体|外部对象|外部项|实体)\s*[:：]\s*(.*)$/ },
-  { key: 'process', re: /^(?:处理|加工|过程)\s*[:：]\s*(.*)$/ },
+  // `子加工` 必须排在 `处理` 前面，否则会被当成普通加工列表
+  { key: 'process', re: /^(?:子加工|子处理|处理|加工|过程)\s*[:：]\s*(.*)$/ },
   { key: 'store', re: /^(?:数据存储|数据存储表|存储|数据表|数据文件)\s*[:：]\s*(.*)$/ },
   { key: 'flow', re: /^(?:数据流|数据流表|流)\s*[:：]\s*(.*)$/ }
 ]
@@ -66,11 +72,12 @@ function stripComment(line: string): string {
   return t
 }
 
-/** 处理条目：`1 广告投放` / `1、广告投放` / `1. 广告投放` / `广告投放` */
+/** 处理条目：`1 广告投放` / `1、广告投放` / `1.1 广告创建` / `广告投放` */
 function parseProcessItem(raw: string, used: Set<string>): DfdItem | null {
   const item = raw.trim()
   if (!item) return null
-  const m = /^([0-9]+)\s*(?:[.、:：\-]\s*)?(.+)$/.exec(item)
+  // 编号允许带小数点：1 层图用 1.1 / 1.2 这样的子加工编号
+  const m = /^([0-9]+(?:\.[0-9]+)?)\s*(?:[.、:：\-]\s*)?(.+)$/.exec(item)
   if (m) {
     const name = m[2].trim()
     if (!name) return null
@@ -129,7 +136,7 @@ export function parseDfd(input: string): DfdSpec {
   const storeCodes = new Set<string>()
   const externalNames = new Set<string>()
 
-  let section: 'none' | 'system' | 'external' | 'process' | 'store' | 'flow' = 'none'
+  let section: 'none' | 'system' | 'parent' | 'external' | 'process' | 'store' | 'flow' = 'none'
 
   const addProcess = (raw: string): void => {
     const item = parseProcessItem(raw, processCodes)
@@ -170,6 +177,12 @@ export function parseDfd(input: string): DfdSpec {
       const rest = (m[1] ?? '').trim()
       if (s.key === 'system') {
         if (rest) spec.system = rest
+      } else if (s.key === 'parent') {
+        // 父加工只可能有一个；写多个时保留第一个
+        if (rest && !spec.parent) {
+          const used = new Set<string>()
+          spec.parent = parseProcessItem(rest, used) ?? { name: rest }
+        }
       } else if (s.key === 'external') {
         splitItems(rest).forEach(addExternal)
       } else if (s.key === 'process') {

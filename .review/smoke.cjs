@@ -240,7 +240,7 @@ app.whenReady().then(async () => {
     const tabs = await win.webContents.executeJavaScript(
       `(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms))
-        const names = ['ER总图','ER图','ERD图','功能结构图','用例图','顶层DFD','0层DFD','流程图']
+        const names = ['ER总图','ER图','ERD图','功能结构图','用例图','顶层DFD','0层DFD','1层DFD','流程图']
         const out = []
         for (const n of names) {
           const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === n)
@@ -389,7 +389,7 @@ app.whenReady().then(async () => {
 
     /* ---- 基础链路断言（原来这些只有 log，没有判断） ---- */
     check('SQL→E-R：生成出节点与连线', flow.nodes > 0 && flow.edges > 0, flow)
-    check('八个页签都能切换并渲染', tabs.length === 8 && tabs.every((t) => !/缺按钮/.test(t)), tabs)
+    check('九个页签都能切换并渲染', tabs.length === 9 && tabs.every((t) => !/缺按钮/.test(t)), tabs)
 
     /* ---- 数据流图：结构化文本 → 顶层图 / 0 层图（UI 接线，纯逻辑测试照不到） ---- */
     const dfd = await win.webContents.executeJavaScript(
@@ -410,6 +410,7 @@ app.whenReady().then(async () => {
         }
         const top = '系统：基于 Spark 的广告点击实时分析系统\\n外部实体：管理员，用户\\n数据流：\\n  管理员 -> 系统：广告管理\\n  系统 -> 管理员：广告分析报表\\n  用户 -> 系统：注册登录、广告点击\\n  系统 -> 用户：广告信息、收藏信息'
         const lv0 = '系统：基于 Spark 的广告点击实时分析系统\\n外部实体：管理员，用户\\n处理：1 广告投放；2 查看广告；3 点击分析\\n数据存储：D1 点击信息；D2 用户信息\\n数据流：\\n  管理员 -> 1 广告投放：广告管理\\n  1 广告投放 -> D1 点击信息：广告信息\\n  用户 -> 2 查看广告：注册登录\\n  2 查看广告 -> D1 点击信息：广告点击\\n  D1 点击信息 -> 3 点击分析：点击数据\\n  3 点击分析 -> 管理员：分析报表\\n  3 点击分析 -> 2 查看广告：推荐广告\\n  用户 -> D2 用户信息：用户信息'
+        const lv1 = '父加工：1 广告投放\\n外部实体：管理员，用户\\n子加工：1.1 广告创建；1.2 广告审核；1.3 广告发布\\n数据存储：D1 点击信息\\n数据流：\\n  管理员 -> 1.1 广告创建：广告需求\\n  1.1 广告创建 -> 1.2 广告审核：待审广告\\n  1.2 广告审核 -> 1.1 广告创建：审核意见\\n  1.2 广告审核 -> 1.3 广告发布：审核通过\\n  1.3 广告发布 -> D1 点击信息：发布记录\\n  用户 -> 1.3 广告发布：点击广告'
         const out = {}
         clickText('顶层DFD')
         await sleep(350)
@@ -435,6 +436,17 @@ app.whenReady().then(async () => {
         out.lv0HasD1 = texts.includes('D1')
         out.lv0HasCode1 = texts.includes('1')
 
+        clickText('1层DFD')
+        await sleep(350)
+        out.setLv1 = setText(lv1)
+        await sleep(120)
+        out.genLv1 = clickText('生成1 层数据流图')
+        await sleep(500)
+        out.lv1Nodes = document.querySelectorAll('svg [data-node-id]').length
+        out.lv1Edges = document.querySelectorAll('svg [data-edge-id]').length
+        const texts1 = Array.from(document.querySelectorAll('svg text')).map((t) => t.textContent.trim())
+        out.lv1HasCode = texts1.includes('1.1') && texts1.includes('1.2') && texts1.includes('1.3')
+
         // 回到 E-R 总图：这一步之前 setup 用例就在 ER 图上建了节点，
         // 后续框选要接着在同一个图上跑；顺便点「适应窗口」把 DFD 用过的工作视口复位
         clickText('ER总图')
@@ -446,7 +458,7 @@ app.whenReady().then(async () => {
     )
     log('数据流图: ' + JSON.stringify(dfd))
     check(
-      '数据流图：顶层图 3 节点 / 4 数据流，0 层图 7 节点 / 8 数据流且画出 D1 编号',
+      '数据流图：顶层 3 节点/4 流，0 层 7 节点/8 流，1 层 6 节点/6 流且画出 1.1/1.2/1.3',
       dfd.hasTab === true &&
         dfd.genTop === true &&
         dfd.topNodes === 3 &&
@@ -456,7 +468,11 @@ app.whenReady().then(async () => {
         dfd.lv0Nodes === 7 &&
         dfd.lv0Edges === 8 &&
         dfd.lv0HasD1 === true &&
-        dfd.lv0HasCode1 === true,
+        dfd.lv0HasCode1 === true &&
+        dfd.genLv1 === true &&
+        dfd.lv1Nodes === 6 &&
+        dfd.lv1Edges === 6 &&
+        dfd.lv1HasCode === true,
       dfd
     )
     check(

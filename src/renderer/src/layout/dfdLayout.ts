@@ -87,20 +87,25 @@ export function layoutDfd(nodes: DfdLayoutNode[], edges: DfdLayoutEdge[]): DfdLa
   const processRowW = cursor - PROCESS_GAP
   const processH = Math.max(...processes.map((p) => p.h))
 
-  // ---- 2) 外部实体：只发 → 左列；只收 → 右列；双向/无连接 → 左右交替 ----
+  // ---- 2) 外部实体：按"平均连到第几个加工"分左右列 ----
+  // 不能简单地"只发→左 / 只收→右"：用户 → 1.3 广告发布 这种跨到最右加工的流，
+  // 放在左列会横穿 1.1 / 1.2 两个盒子。按平均连接位置分列，流才短。
   const left: DfdLayoutNode[] = []
   const right: DfdLayoutNode[] = []
-  const both: DfdLayoutNode[] = []
   const none: DfdLayoutNode[] = []
+  const mid = (processes.length - 1) / 2
   for (const ext of externals) {
-    const out = valid.some((e) => e.from === ext.id)
-    const inc = valid.some((e) => e.to === ext.id)
-    if (out && inc) both.push(ext)
-    else if (out) left.push(ext)
-    else if (inc) right.push(ext)
-    else none.push(ext)
+    const idxs: number[] = []
+    for (const e of valid) {
+      if (e.from === ext.id && processIndex.has(e.to)) idxs.push(processIndex.get(e.to)!)
+      if (e.to === ext.id && processIndex.has(e.from)) idxs.push(processIndex.get(e.from)!)
+    }
+    if (idxs.length === 0) none.push(ext)
+    else {
+      const avg = idxs.reduce((a, b) => a + b, 0) / idxs.length
+      ;(avg <= mid ? left : right).push(ext)
+    }
   }
-  both.forEach((n, i) => (i % 2 === 0 ? left : right).push(n))
   none.forEach((n, i) => (i % 2 === 0 ? left : right).push(n))
   const extW = Math.max(...externals.map((n) => n.w), 0)
   const leftX = -extW - COLUMN_GAP

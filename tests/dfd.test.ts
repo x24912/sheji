@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { DEFAULT_SETTINGS } from '../src/renderer/src/types/diagram'
 import { parseDfd } from '../src/renderer/src/parsers/dfdParser'
-import { generateDfd0, generateDfdTop } from '../src/renderer/src/generators/dfdGenerator'
+import { generateDfd0, generateDfd1, generateDfdTop } from '../src/renderer/src/generators/dfdGenerator'
 import { diagramToSvg } from '../src/renderer/src/export/svgExport'
-import { SAMPLE_DFD0, SAMPLE_DFD_TOP } from '../src/renderer/src/parsers/dfdSamples'
+import { SAMPLE_DFD0, SAMPLE_DFD1, SAMPLE_DFD_TOP } from '../src/renderer/src/parsers/dfdSamples'
 
 const settings = { ...DEFAULT_SETTINGS }
 const paper = { ...DEFAULT_SETTINGS, style: 'paper' as const, fontFamily: 'songti' as const, fontSize: 12 }
@@ -47,6 +47,13 @@ describe('数据流图输入解析', () => {
     expect(spec.processes[0]).toEqual({ code: '1', name: '下单' })
     expect(spec.stores[0]).toEqual({ code: 'D1', name: '订单表' })
     expect(spec.flows).toHaveLength(2)
+  })
+
+  it('1 层图：父加工 + 带小数点的子加工编号', () => {
+    const spec = parseDfd(SAMPLE_DFD1)
+    expect(spec.parent).toEqual({ code: '1', name: '广告投放' })
+    expect(spec.processes.map((p) => p.code)).toEqual(['1.1', '1.2', '1.3'])
+    expect(spec.flows).toHaveLength(6)
   })
 })
 
@@ -130,6 +137,40 @@ describe('0 层数据流图生成', () => {
     expect(res.diagram.nodes.length).toBeGreaterThan(0)
     expect(res.diagram.edges).toHaveLength(0)
     expect(res.warnings[0]).toContain('不存在的加工')
+  })
+})
+
+describe('1 层数据流图生成', () => {
+  const spec = parseDfd(SAMPLE_DFD1)
+  const { diagram, warnings } = generateDfd1({ spec, settings })
+
+  it('三个子加工 + 一个数据存储 + 两个外部实体 + 六条数据流', () => {
+    expect(warnings).toEqual([])
+    expect(diagram.kind).toBe('dfd1')
+    expect(diagram.nodes.filter((n) => n.type === 'dfdProcess')).toHaveLength(3)
+    expect(diagram.nodes.filter((n) => n.type === 'dataStore')).toHaveLength(1)
+    expect(diagram.nodes.filter((n) => n.type === 'external')).toHaveLength(2)
+    expect(diagram.edges).toHaveLength(6)
+  })
+
+  it('子加工编号是 1.1 / 1.2 / 1.3，标题带父加工', () => {
+    const codes = diagram.nodes.filter((n) => n.type === 'dfdProcess').map((n) => n.data?.code)
+    expect(codes).toEqual(expect.arrayContaining(['1.1', '1.2', '1.3']))
+    expect(diagram.title).toContain('1 广告投放')
+  })
+
+  it('只写 1/2 时按父加工自动补成 1.1/1.2', () => {
+    const s2 = parseDfd(`父加工：1 广告投放
+子加工：广告创建；广告审核
+数据流：
+  广告创建 -> 广告审核：待审广告`)
+    const d2 = generateDfd1({ spec: s2, settings }).diagram
+    const codes = d2.nodes.filter((n) => n.type === 'dfdProcess').map((n) => n.data?.code)
+    expect(codes).toEqual(['1.1', '1.2'])
+  })
+
+  it('节点互不重叠', () => {
+    expect(overlaps(diagram.nodes)).toBe(false)
   })
 })
 

@@ -128,7 +128,8 @@ const KIND_TITLES: Record<DiagramKind, string> = {
   usecase: '角色用例图',
   flowchart: '业务流程图',
   dfdTop: '顶层数据流图',
-  dfd0: '0 层数据流图'
+  dfd0: '0 层数据流图',
+  dfd1: '1 层数据流图'
 }
 
 const ALL_KINDS = Object.keys(KIND_TITLES) as DiagramKind[]

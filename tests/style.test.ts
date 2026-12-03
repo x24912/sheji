@@ -212,11 +212,11 @@ describe('风格切换与旧项目兼容', () => {
     useDiagramStore.getState().resetAll()
   })
 
-  it('applyStyle(all) 把风格与推荐字体写到全部八张图', () => {
+  it('applyStyle(all) 把风格与推荐字体写到全部九张图', () => {
     useDiagramStore.getState().applyStyle('paper', true)
     const diagrams = useDiagramStore.getState().diagrams
     const kinds = Object.keys(diagrams)
-    expect(kinds).toHaveLength(8)
+    expect(kinds).toHaveLength(9)
     for (const kind of kinds) {
       expect(diagrams[kind].settings.style).toBe('paper')
       expect(diagrams[kind].settings.fontFamily).toBe('songti')

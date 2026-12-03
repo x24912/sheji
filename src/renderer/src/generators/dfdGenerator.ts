@@ -134,9 +134,15 @@ function makeExternal(item: DfdItem): Placed {
   }
 }
 
-/** 补全编号：允许调用方不写 code（测试/外部调用），按顺序补 1.. / D1.. */
-function normalizeSpec(spec: DfdSpec): { processes: DfdItem[]; stores: DfdItem[] } {
-  const processes = spec.processes.map((p, i) => ({ ...p, code: p.code || String(i + 1) }))
+/** 补全编号：允许调用方不写 code（测试/外部调用），按顺序补 1.. / D1..；1 层图按父加工补 1.1 前缀 */
+function normalizeSpec(spec: DfdSpec, level: 'dfd0' | 'dfd1'): { processes: DfdItem[]; stores: DfdItem[] } {
+  const parentCode = spec.parent?.code
+  const processes = spec.processes.map((p, i) => {
+    let code = p.code || String(i + 1)
+    // 1 层图里子加工编号必须是 1.1 / 1.2：用户若只写了 1 / 2，按父加工补齐前缀
+    if (level === 'dfd1' && parentCode && !code.includes('.')) code = `${parentCode}.${code}`
+    return { ...p, code }
+  })
   const stores = spec.stores.map((s, i) => ({ ...s, code: s.code || `D${i + 1}` }))
   return { processes, stores }
 }
@@ -267,10 +273,10 @@ export function generateDfdTop(input: DfdGenInput): DfdGenResult {
   return { diagram, warnings }
 }
 
-/** 0 层图：编号加工 + 数据存储 + 外部实体，分层（从左到右）自动排布 */
-export function generateDfd0(input: DfdGenInput): DfdGenResult {
+/** 加工层图（0 层 / 1 层共用）：编号加工 + 数据存储 + 外部实体，分带自动排布 */
+function generateProcessLevel(kind: 'dfd0' | 'dfd1', input: DfdGenInput, title: string): DfdGenResult {
   const { spec, settings } = input
-  const { processes, stores } = normalizeSpec(spec)
+  const { processes, stores } = normalizeSpec(spec, kind)
   const nodes: Placed[] = [
     ...spec.externals.map(makeExternal),
     ...processes.map(makeProcess),
@@ -318,9 +324,27 @@ export function generateDfd0(input: DfdGenInput): DfdGenResult {
     else if (from.kind === 'store' && to.kind === 'process') e.direction = { from: 'top', to: 'bottom' }
   }
 
-  const diagram = createDiagram('dfd0', input.title ?? '0 层数据流图')
+  const diagram = createDiagram(kind, title)
   diagram.settings = { ...settings }
   diagram.nodes = nodes.map((p) => p.node)
   diagram.edges = edges
   return { diagram, warnings }
+}
+
+/** 0 层图：把系统拆成 1、2、3… 号加工 */
+export function generateDfd0(input: DfdGenInput): DfdGenResult {
+  return generateProcessLevel('dfd0', input, input.title ?? '0 层数据流图')
+}
+
+/**
+ * 1 层图：把 0 层图里的某一个加工（如「1 广告投放」）展开成 1.1 / 1.2 / 1.3…
+ *
+ * 论文里通常一张 1 层图对应一个父加工；要画多个，就改「父加工」重新生成/导出。
+ * 标题带上父加工编号，导出的文件名与图注能直接对上。
+ */
+export function generateDfd1(input: DfdGenInput): DfdGenResult {
+  const parent = input.spec.parent
+  const parentName = parent ? `${parent.code ? `${parent.code} ` : ''}${parent.name}`.trim() : ''
+  const title = input.title ?? (parentName ? `1 层数据流图：${parentName}` : '1 层数据流图')
+  return generateProcessLevel('dfd1', input, title)
 }

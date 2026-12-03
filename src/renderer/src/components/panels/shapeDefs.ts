@@ -123,7 +123,7 @@ export function makeNode(def: ShapeDef, x: number, y: number, id: string): Node 
 export function groupsForKind(kind: string): ShapeGroup[] {
   return SHAPE_GROUPS.filter((g) => {
     if (g.flowchartOnly) return kind === 'flowchart'
-    if (g.dfdOnly) return kind === 'dfdTop' || kind === 'dfd0'
+    if (g.dfdOnly) return kind === 'dfdTop' || kind === 'dfd0' || kind === 'dfd1'
     return true
   })
 }

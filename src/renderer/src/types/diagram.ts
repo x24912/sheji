@@ -182,9 +182,11 @@ export type DiagramKind =
   | 'structure'
   | 'usecase'
   | 'flowchart'
-  // 标准数据流图：顶层图（一个系统加工 + 外部实体）与 0 层图（编号加工 + 数据存储）
+  // 标准数据流图：顶层图（一个系统加工 + 外部实体）、0 层图（编号加工 + 数据存储）、
+  // 1 层图（把 0 层里的某一个加工展开成 1.1 / 1.2 …）
   | 'dfdTop'
   | 'dfd0'
+  | 'dfd1'
 
 /** 字体系列（对齐毕设云） */
 export type FontFamilyKey = 'default' | 'songti' | 'heiti' | 'yahei' | 'kaiti' | 'fangsong' | 'dengxian'

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useDiagramStore } from '../src/renderer/src/store/useDiagramStore'
 import { createDiagram, type Diagram, type DiagramKind, type Node } from '../src/renderer/src/types/diagram'
 
-const KINDS: DiagramKind[] = ['erTotal', 'erSingle', 'erd', 'structure', 'usecase', 'flowchart', 'dfdTop', 'dfd0']
+const KINDS: DiagramKind[] = ['erTotal', 'erSingle', 'erd', 'structure', 'usecase', 'flowchart', 'dfdTop', 'dfd0', 'dfd1']
 
 function freshDiagrams(): Record<string, Diagram> {
   const out: Record<string, Diagram> = {}
